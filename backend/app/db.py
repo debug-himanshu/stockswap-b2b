@@ -440,3 +440,10 @@ def json_count_vouchers() -> int:
     with get_conn() as conn:
         row = conn.execute("SELECT COUNT(*) AS cnt FROM vouchers").fetchone()
         return int((row or {}).get("cnt", 0))
+
+def apply_sqlite_hardening(conn) -> None:
+    try:
+        conn.execute("PRAGMA busy_timeout=30000;")
+        conn.execute("PRAGMA journal_mode=WAL;")
+    except Exception:
+        pass

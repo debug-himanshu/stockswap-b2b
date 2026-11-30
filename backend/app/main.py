@@ -332,7 +332,10 @@ def simulate_tally_sync_route():
     dependencies=[Depends(verify_api_key)],
 )
 def mark_voucher_synced_route(deal_id: str):
-    voucher = get_voucher(deal_id)
+    clean_id = (deal_id or "").strip()
+    if not clean_id:
+        raise HTTPException(status_code=400, detail="Invalid deal_id")
+    voucher = get_voucher(clean_id)
     if not voucher:
         raise HTTPException(status_code=404, detail="Voucher not found")
 

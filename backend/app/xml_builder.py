@@ -1,3 +1,12 @@
+from xml.sax.saxutils import escape
+
+
+def safe_xml_text(val, fallback: str = "") -> str:
+    if val is None:
+        return escape(fallback)
+    return escape(str(val).strip())
+
+
 from datetime import date
 from xml.sax.saxutils import escape
 from .schemas import VoucherItem

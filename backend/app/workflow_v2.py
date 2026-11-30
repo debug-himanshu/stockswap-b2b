@@ -1912,3 +1912,43 @@ def settle_remaining_order_payment(order_id: str) -> OrderRecord:
             "delivery_status": "DELIVERED_AND_SETTLED",
         }
     )
+
+def validate_medical_batch(item_type: str, days_to_expiry: int, batch_no: str | None = None) -> dict:
+    norm_type = (item_type or "general").strip().lower()
+    if norm_type in {"medicine", "medicines", "pharma", "blood"} and days_to_expiry <= 0:
+        raise ValueError("Expired medical/blood batch cannot be listed")
+    if norm_type in {"instrument", "hospital_instrument"} and not (batch_no and batch_no.strip()):
+        raise ValueError("Batch or serial number is required for hospital instruments")
+    return {"item_type": norm_type, "days_to_expiry": days_to_expiry, "valid": True}
+
+
+def calculate_payment_and_delivery(
+    total_amount: float,
+    payment_method: str = "UPI",
+    advance_pct: float = 40.0,
+    delivery_slot: str = "Morning (9 AM - 12 PM)",
+    is_blood_donation: bool = False,
+) -> dict:
+    if is_blood_donation:
+        return {
+            "mode": "BLOOD_DONATION",
+            "total_amount": 0.0,
+            "advance_due": 0.0,
+            "balance_due": 0.0,
+            "payment_method": "NONE_DONATION",
+            "delivery_slot": delivery_slot,
+        }
+    adv = round(max(0.0, float(total_amount)) * (float(advance_pct) / 100.0), 2)
+    bal = round(max(0.0, float(total_amount)) - adv, 2)
+    method = (payment_method or "UPI").upper()
+    if method not in {"UPI", "QR", "BANK_TRANSFER", "CASH"}:
+        method = "UPI"
+    return {
+        "mode": "COMMERCIAL_ORDER",
+        "total_amount": round(float(total_amount), 2),
+        "advance_pct": float(advance_pct),
+        "advance_due": adv,
+        "balance_due": bal,
+        "payment_method": method,
+        "delivery_slot": delivery_slot,
+    }

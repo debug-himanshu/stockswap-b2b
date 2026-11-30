@@ -51,3 +51,34 @@ export async function apiFetch(path: string, init: RequestInit = {}): Promise<Re
     headers,
   });
 }
+
+export function formatApiError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === "string") return err;
+  return "Unexpected API error occurred";
+}
+
+export async function apiRequestWithRetry(
+  path: string,
+  init: RequestInit = {},
+  retries = 1
+): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(`${API_BASE}${path.startsWith("/") ? path : `/${path}`}`, init);
+      if ([502, 503, 504].includes(res.status) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+        continue;
+      }
+    }
+  }
+  throw new Error(formatApiError(lastErr));
+}

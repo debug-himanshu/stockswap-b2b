@@ -47,6 +47,8 @@ def generate_matches_for_listing(
     discount_pct: float,
     mode: ListingMode,
     desired_sku_name: Optional[str] = None,
+    min_score: Optional[float] = None,
+    max_cash_delta: Optional[float] = None,
 ) -> list[MatchCard]:
     matches: list[MatchCard] = []
     out_net_value = round(
