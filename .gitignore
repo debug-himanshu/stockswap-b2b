@@ -21,3 +21,13 @@ node_modules/
 .venv/
 backend/.venv/
 frontend/dist/
+
+.env
+backend/.env
+*.db
+*.sqlite
+*.bak
+node_modules/
+.venv/
+backend/.venv/
+frontend/dist/
