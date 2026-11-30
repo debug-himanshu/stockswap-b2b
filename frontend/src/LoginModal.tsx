@@ -7,7 +7,7 @@ interface LoginModalProps {
   onSuccess: (userId: string) => void;
 }
 
-const apiKey = import.meta.env.VITE_GCP_API_KEY;
+const DEFAULT_FALLBACK_KEY = import.meta.env.VITE_GCP_API_KEY || '';
 
 export function LoginModal({ isOpen, onClose, onSuccess }: LoginModalProps) {
   const [userId, setUserId] = useState('sharma.pharma');
