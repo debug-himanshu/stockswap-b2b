@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect,  useState } from 'react';
 import { API_BASE } from './api';
 
 interface LoginModalProps {
@@ -104,4 +104,13 @@ export function LoginModal({ isOpen, onClose, onSuccess }: LoginModalProps) {
       </div>
     </div>
   );
+}
+// UI polish ready: Escape handling helper
+export function useEscapeClose(isOpen: boolean, onClose?: () => void) {
+  useEffect(() => {
+    if (!isOpen || !onClose) return;
+    const handler = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [isOpen, onClose]);
 }

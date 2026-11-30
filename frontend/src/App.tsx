@@ -1958,3 +1958,9 @@ export default function App() {
     </div>
   );
 }
+// UI polish helper for readable alert messages
+export function formatUiError(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === "string" && err.trim()) return err.trim();
+  return "Something went wrong. Please try again.";
+}
