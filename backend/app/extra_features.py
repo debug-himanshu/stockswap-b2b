@@ -105,3 +105,76 @@ def calculate_payment_and_delivery(
         "payment_method": method,
         "delivery_slot": delivery_slot,
     }
+
+
+BLOOD_SOURCES_SEED = [
+    {
+        "id": "bld-01",
+        "center_name": "Greater Noida Blood Bank & Trauma Hub",
+        "city": "Greater Noida",
+        "distance_km": 4.2,
+        "blood_groups": ["O+", "A+", "B+", "AB+"],
+        "mode": "BOTH",
+        "units_available": 18,
+        "quick_delivery_eta_mins": 25,
+        "cold_chain_ready": True,
+        "contact": "+91-98100-11201",
+    },
+    {
+        "id": "bld-02",
+        "center_name": "Metro LifeCare Hospital Blood Center",
+        "city": "Greater Noida West",
+        "distance_km": 11.8,
+        "blood_groups": ["O-", "O+", "B-", "AB-"],
+        "mode": "ORDER_AND_DONATION",
+        "units_available": 9,
+        "quick_delivery_eta_mins": 35,
+        "cold_chain_ready": True,
+        "contact": "+91-98100-11202",
+    },
+    {
+        "id": "bld-03",
+        "center_name": "Noida Sector 18 RedCross Component Unit",
+        "city": "Noida",
+        "distance_km": 22.5,
+        "blood_groups": ["A+", "A-", "B+", "O+"],
+        "mode": "BOTH",
+        "units_available": 14,
+        "quick_delivery_eta_mins": 45,
+        "cold_chain_ready": True,
+        "contact": "+91-98100-11203",
+    },
+    {
+        "id": "bld-04",
+        "center_name": "Ghaziabad Emergency Plasma & Blood Depot",
+        "city": "Ghaziabad",
+        "distance_km": 28.4,
+        "blood_groups": ["B+", "O+", "AB+"],
+        "mode": "ORDER_ONLY",
+        "units_available": 6,
+        "quick_delivery_eta_mins": 55,
+        "cold_chain_ready": True,
+        "contact": "+91-98100-11204",
+    },
+]
+
+
+def get_blood_options_within_radius(
+    radius_km: float = 30.0,
+    blood_group: str | None = None,
+    flow_type: str | None = None,
+) -> list[dict]:
+    max_r = max(1.0, float(radius_km))
+    bg = (blood_group or "").strip().upper()
+    ft = (flow_type or "").strip().upper()
+    results = []
+    for item in BLOOD_SOURCES_SEED:
+        if item["distance_km"] > max_r:
+            continue
+        if bg and bg != "ALL" and bg not in item["blood_groups"]:
+            continue
+        if ft == "DONATE" and item["mode"] == "ORDER_ONLY":
+            continue
+        results.append({**item, "within_radius_km": max_r})
+    results.sort(key=lambda x: (x["distance_km"], x["quick_delivery_eta_mins"]))
+    return results

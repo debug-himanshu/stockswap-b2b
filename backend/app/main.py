@@ -1,3 +1,4 @@
+from app.extra_features import get_blood_options_within_radius
 from datetime import date, timedelta
 import hmac
 import os
@@ -343,3 +344,21 @@ def mark_voucher_synced_route(deal_id: str):
     voucher.tally_voucher_no = f"TLY-{deal_id}"
     update_voucher(voucher)
     return voucher
+
+@app.get("/api/blood/nearby")
+def nearby_blood_options(
+    radius_km: float = 30.0,
+    blood_group: Optional[str] = None,
+    flow_type: Optional[str] = None,
+):
+    options = get_blood_options_within_radius(
+        radius_km=radius_km,
+        blood_group=blood_group,
+        flow_type=flow_type,
+    )
+    return {
+        "radius_km": max(1.0, float(radius_km)),
+        "quick_delivery_supported": True,
+        "count": len(options),
+        "options": options,
+    }

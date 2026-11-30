@@ -10,3 +10,14 @@ backend/app/.env
 frontend/node_modules/
 frontend/dist/
 .DS_Store
+
+# Secrets, local DB & build artifacts
+.env
+backend/.env
+*.db
+*.sqlite
+*.bak
+node_modules/
+.venv/
+backend/.venv/
+frontend/dist/
