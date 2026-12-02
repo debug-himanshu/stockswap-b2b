@@ -1,636 +1,773 @@
 from __future__ import annotations
 
-import importlib
+import base64
+import hashlib
+import hmac
 import json
 import os
 import sqlite3
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Literal, Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-try:
-    from dotenv import load_dotenv  # type: ignore
+BASE_DIR = Path(__file__).resolve().parents[1]
+DB_PATH = Path(os.getenv("STOCKSWAP_DB_PATH", str(BASE_DIR / "stockswap.db")))
 
-    app_dir = Path(__file__).resolve().parent
-    load_dotenv(app_dir / ".env", override=True)
-    load_dotenv(app_dir.parent / ".env", override=False)
-except Exception:
-    pass
-
-
-def _try_import(module_name: str) -> Any:
-    for candidate in (module_name, f"app.{module_name}"):
-        try:
-            return importlib.import_module(candidate)
-        except Exception:
-            continue
-    return None
-
-
-extra_features_mod = _try_import("extra_features")
-delete_route_mod = _try_import("delete_route")
-
-app = FastAPI(
-    title="StockSwap B2B API",
-    version="1.1.0",
-    description="B2B medical deadstock exchange, 30-40km blood dispatch, UPI/40% advance & AI copilot",
+AUTH_SECRET_KEY = os.getenv(
+    "AUTH_SECRET_KEY", "dev-only-change-in-production-stockswap-secret"
 )
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+TOKEN_TTL_SECONDS = int(os.getenv("TOKEN_TTL_SECONDS", "86400"))
 
 DEFAULT_UPI_ID = "kushwaha36@ptyes"
 DEFAULT_PAYEE_NAME = "Himanshu Kushwaha"
 DEFAULT_QR_PATH = "/himanshu-paytm-qr.jpg"
-DB_PATH = Path(__file__).resolve().parent.parent / "stockswap.db"
 
-SEED_LISTINGS: List[Dict[str, Any]] = [
-    {
-        "id": "MED-101",
-        "item_type": "MEDICINE",
-        "name": "Cefotaxime Sodium Injection 1g",
-        "code_or_batch": "CTX-2608A",
-        "mfg_company": "Apex Pharma Labs",
-        "expiry_date": "2027-02-15",
-        "days_to_expiry": 42,
-        "city": "Greater Noida",
-        "qty": 180,
-        "rate": 64,
-        "details": "Third-generation cephalosporin antibiotic vial · Cold chain 2°C–8°C",
-        "uses": "Severe bacterial infections, respiratory & surgical prophylaxis",
-        "cold_chain": True,
-        "seller_name": DEFAULT_PAYEE_NAME,
-        "seller_upi_id": DEFAULT_UPI_ID,
-        "seller_qr_url": DEFAULT_QR_PATH,
-    },
-    {
-        "id": "MED-102",
-        "item_type": "MEDICINE",
-        "name": "Pantoprazole IV 40mg + Domperidone",
-        "code_or_batch": "PNT-2609B",
-        "mfg_company": "CureWell Formulations",
-        "expiry_date": "2027-01-20",
-        "days_to_expiry": 24,
-        "city": "Prayagraj",
-        "qty": 320,
-        "rate": 38,
-        "details": "Intravenous proton pump inhibitor & antiemetic combo",
-        "uses": "Acute acid reflux, ICU gastroprotection, nausea control",
-        "cold_chain": False,
-        "seller_name": DEFAULT_PAYEE_NAME,
-        "seller_upi_id": DEFAULT_UPI_ID,
-        "seller_qr_url": DEFAULT_QR_PATH,
-    },
-    {
-        "id": "INST-201",
-        "item_type": "INSTRUMENT",
-        "name": "Portable Pulse Oximeter & Patient Monitor",
-        "code_or_batch": "MED-OX-902",
-        "mfg_company": "BioPulse Devices",
-        "expiry_date": "N/A",
-        "days_to_expiry": None,
-        "city": "Greater Noida",
-        "qty": 14,
-        "rate": 4850,
-        "details": "SpO2 + PR + perfusion index clinical monitor with rechargeable battery",
-        "uses": "Ward monitoring, ambulance & emergency triage",
-        "cold_chain": False,
-        "seller_name": DEFAULT_PAYEE_NAME,
-        "seller_upi_id": DEFAULT_UPI_ID,
-        "seller_qr_url": DEFAULT_QR_PATH,
-    },
-    {
-        "id": "BLD-301",
-        "item_type": "BLOOD",
-        "name": "O+ Packed Red Blood Cells (350ml)",
-        "code_or_batch": "BLD-OP-350",
-        "mfg_company": "NCR Regional Blood Bank",
-        "expiry_date": "2027-01-05",
-        "days_to_expiry": 18,
-        "city": "Greater Noida",
-        "qty": 12,
-        "rate": 1450,
-        "details": "Screened PRBC unit · Within 30–40 km dispatch zone · Pickup/Drop OTP",
-        "uses": "Trauma, surgical blood loss, acute anemia",
-        "cold_chain": True,
-        "seller_name": DEFAULT_PAYEE_NAME,
-        "seller_upi_id": DEFAULT_UPI_ID,
-        "seller_qr_url": DEFAULT_QR_PATH,
-    },
-]
+raw_origins = os.getenv(
+    "ALLOWED_ORIGINS",
+    "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+)
+allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
 
-USERS_STORE: List[Dict[str, Any]] = [
-    {
-        "name": "Himanshu Kushwaha (Demo Buyer)",
-        "email": "buyer.demo@stockswap.in",
-        "phone": "+91 98110 00001",
-        "role": "buyer",
-        "city": "Greater Noida",
-        "upi_id": DEFAULT_UPI_ID,
-    },
-    {
-        "name": "Himanshu Kushwaha (Demo Seller)",
-        "email": "seller.demo@stockswap.in",
-        "phone": "+91 98110 00002",
-        "role": "seller",
-        "city": "Greater Noida",
-        "upi_id": DEFAULT_UPI_ID,
-    },
-]
+app = FastAPI(title="StockSwap B2B API", version="2.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 
 
-def _get_conn() -> sqlite3.Connection:
+def get_conn() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     return conn
 
 
-def _init_db() -> None:
-    conn = _get_conn()
+def _hash_password(password: str, salt_hex: Optional[str] = None) -> str:
+    salt = bytes.fromhex(salt_hex) if salt_hex else os.urandom(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120_000)
+    return f"{salt.hex()}${dk.hex()}"
+
+
+def _verify_password(password: str, stored_hash: str) -> bool:
+    if "$" not in stored_hash:
+        return False
+    salt_hex, digest_hex = stored_hash.split("$", 1)
+    computed = _hash_password(password, salt_hex).split("$", 1)[1]
+    return hmac.compare_digest(computed, digest_hex)
+
+
+def _sign_token(payload: dict[str, Any]) -> str:
+    body = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii")
+    sig = hmac.new(
+        AUTH_SECRET_KEY.encode("utf-8"),
+        body.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
+    sig_b64 = base64.urlsafe_b64encode(sig).decode("ascii")
+    return f"{body}.{sig_b64}"
+
+
+def _decode_token(token: str) -> dict[str, Any]:
+    if "." not in token:
+        raise HTTPException(status_code=401, detail="Invalid token format.")
+    body, sig_b64 = token.split(".", 1)
+    expected_sig = hmac.new(
+        AUTH_SECRET_KEY.encode("utf-8"),
+        body.encode("ascii"),
+        hashlib.sha256,
+    ).digest()
     try:
-        cur = conn.cursor()
-        cur.execute(
+        actual_sig = base64.urlsafe_b64decode(sig_b64.encode("ascii"))
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Invalid token signature.") from exc
+
+    if not hmac.compare_digest(expected_sig, actual_sig):
+        raise HTTPException(status_code=401, detail="Token signature mismatch.")
+
+    try:
+        padded = body + "=" * (-len(body) % 4)
+        payload = json.loads(
+            base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Malformed token payload.") from exc
+
+    exp = payload.get("exp")
+    if not isinstance(exp, (int, float)) or time.time() > float(exp):
+        raise HTTPException(status_code=401, detail="Token expired.")
+    return payload
+
+
+def _ensure_column(
+    conn: sqlite3.Connection, table: str, column: str, col_def: str
+) -> None:
+    cols = {
+        row["name"]
+        for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+    }
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
+
+
+def init_db() -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'buyer',
+                city TEXT NOT NULL DEFAULT 'Greater Noida',
+                created_at INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS listings (
                 id TEXT PRIMARY KEY,
-                item_type TEXT NOT NULL,
+                seller_id TEXT,
+                seller_name TEXT NOT NULL DEFAULT 'Himanshu Kushwaha',
+                item_type TEXT NOT NULL DEFAULT 'MEDICINE',
                 name TEXT NOT NULL,
-                city TEXT NOT NULL,
-                qty INTEGER NOT NULL,
-                rate REAL NOT NULL,
-                payload_json TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                code_or_batch TEXT NOT NULL DEFAULT 'BATCH-01',
+                mfg_company TEXT NOT NULL DEFAULT 'StockSwap Verified',
+                expiry_date TEXT NOT NULL DEFAULT '2027-06-30',
+                days_to_expiry INTEGER,
+                city TEXT NOT NULL DEFAULT 'Greater Noida',
+                qty INTEGER NOT NULL DEFAULT 1,
+                rate REAL NOT NULL DEFAULT 100,
+                details TEXT NOT NULL DEFAULT '',
+                uses TEXT NOT NULL DEFAULT '',
+                cold_chain INTEGER NOT NULL DEFAULT 0,
+                seller_upi_id TEXT NOT NULL DEFAULT 'kushwaha36@ptyes',
+                seller_qr_url TEXT NOT NULL DEFAULT '/himanshu-paytm-qr.jpg',
+                created_at INTEGER NOT NULL
             )
             """
         )
-        cur.execute(
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS orders (
                 id TEXT PRIMARY KEY,
-                item_id TEXT,
-                item_name TEXT,
-                qty INTEGER NOT NULL,
-                total_amount REAL NOT NULL,
-                paid_amount REAL NOT NULL,
-                remaining_amount REAL NOT NULL,
-                payment_plan TEXT NOT NULL,
-                upi_id TEXT NOT NULL,
-                upi_app TEXT NOT NULL,
-                otp TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                buyer_id TEXT,
+                item_id TEXT NOT NULL,
+                item_name TEXT NOT NULL,
+                qty INTEGER NOT NULL DEFAULT 1,
+                total_amount REAL NOT NULL DEFAULT 0,
+                paid_amount REAL NOT NULL DEFAULT 0,
+                balance_due REAL NOT NULL DEFAULT 0,
+                payment_plan TEXT NOT NULL DEFAULT 'ADVANCE_40_DELIVERY_60',
+                payment_status TEXT NOT NULL DEFAULT 'ADVANCE_PAID_60_DUE',
+                upi_id TEXT NOT NULL DEFAULT 'kushwaha36@ptyes',
+                upi_app TEXT NOT NULL DEFAULT 'paytm',
+                utr_ref TEXT NOT NULL DEFAULT '',
+                otp TEXT NOT NULL DEFAULT '4829',
+                recipient_name TEXT NOT NULL DEFAULT '',
+                phone TEXT NOT NULL DEFAULT '',
+                delivery_address TEXT NOT NULL DEFAULT '',
+                idempotency_key TEXT UNIQUE,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
             )
             """
         )
-        cur.execute("SELECT COUNT(*) AS cnt FROM listings")
-        cnt_row = cur.fetchone()
-        if cnt_row and int(cnt_row["cnt"]) == 0:
-            for item in SEED_LISTINGS:
-                cur.execute(
+
+        _ensure_column(conn, "listings", "seller_id", "TEXT")
+        _ensure_column(conn, "orders", "buyer_id", "TEXT")
+        _ensure_column(conn, "orders", "balance_due", "REAL NOT NULL DEFAULT 0")
+        _ensure_column(
+            conn,
+            "orders",
+            "payment_status",
+            "TEXT NOT NULL DEFAULT 'ADVANCE_PAID_60_DUE'",
+        )
+        _ensure_column(conn, "orders", "utr_ref", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(conn, "orders", "idempotency_key", "TEXT")
+        _ensure_column(conn, "orders", "updated_at", "INTEGER NOT NULL DEFAULT 0")
+
+        # Seed default demo users once if not present
+        now_ts = int(time.time())
+        seed_users = [
+            (
+                "USR-BUYER-1",
+                "Demo Buyer",
+                "buyer@stockswap.in",
+                _hash_password("Buyer@123"),
+                "buyer",
+                "Greater Noida",
+                now_ts,
+            ),
+            (
+                "USR-SELLER-1",
+                "Himanshu Kushwaha",
+                "seller@stockswap.in",
+                _hash_password("Seller@123"),
+                "seller",
+                "Greater Noida",
+                now_ts,
+            ),
+        ]
+        for u in seed_users:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO users
+                (id, name, email, password_hash, role, city, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                u,
+            )
+
+        count_row = conn.execute("SELECT COUNT(*) AS cnt FROM listings").fetchone()
+        if count_row and int(count_row["cnt"]) == 0:
+            seed_listings = [
+                (
+                    "MED-101",
+                    "USR-SELLER-1",
+                    DEFAULT_PAYEE_NAME,
+                    "MEDICINE",
+                    "Cefotaxime Sodium Injection 1g",
+                    "CTX-2608A",
+                    "Apex Pharma Labs",
+                    "2027-02-15",
+                    42,
+                    "Greater Noida",
+                    180,
+                    64.0,
+                    "Third-generation cephalosporin antibiotic vial · Cold chain 2°C–8°C",
+                    "Severe bacterial infections, respiratory & surgical prophylaxis",
+                    1,
+                    DEFAULT_UPI_ID,
+                    DEFAULT_QR_PATH,
+                    now_ts,
+                ),
+                (
+                    "MED-102",
+                    "USR-SELLER-1",
+                    DEFAULT_PAYEE_NAME,
+                    "MEDICINE",
+                    "Pantoprazole IV 40mg + Domperidone",
+                    "PNT-2609B",
+                    "CureWell Formulations",
+                    "2027-01-20",
+                    24,
+                    "Prayagraj",
+                    320,
+                    38.0,
+                    "Intravenous proton pump inhibitor & antiemetic combo",
+                    "Acute acid reflux, ICU gastroprotection, nausea control",
+                    0,
+                    DEFAULT_UPI_ID,
+                    DEFAULT_QR_PATH,
+                    now_ts,
+                ),
+                (
+                    "INST-201",
+                    "USR-SELLER-1",
+                    DEFAULT_PAYEE_NAME,
+                    "INSTRUMENT",
+                    "Portable Pulse Oximeter & Patient Monitor",
+                    "MED-OX-902",
+                    "BioPulse Devices",
+                    "N/A",
+                    None,
+                    "Greater Noida",
+                    14,
+                    4850.0,
+                    "SpO2 + PR + perfusion index clinical monitor with rechargeable battery",
+                    "Ward monitoring, ambulance & emergency triage",
+                    0,
+                    DEFAULT_UPI_ID,
+                    DEFAULT_QR_PATH,
+                    now_ts,
+                ),
+                (
+                    "BLD-301",
+                    "USR-SELLER-1",
+                    DEFAULT_PAYEE_NAME,
+                    "BLOOD",
+                    "O+ Packed Red Blood Cells (350ml)",
+                    "BLD-OP-350",
+                    "NCR Regional Blood Bank",
+                    "2027-01-05",
+                    18,
+                    "Greater Noida",
+                    12,
+                    1450.0,
+                    "Screened PRBC unit · Within 30–40 km dispatch zone · Pickup/Drop OTP",
+                    "Trauma, surgical blood loss, acute anemia",
+                    1,
+                    DEFAULT_UPI_ID,
+                    DEFAULT_QR_PATH,
+                    now_ts,
+                ),
+            ]
+            for row in seed_listings:
+                conn.execute(
                     """
-                    INSERT OR IGNORE INTO listings (id, item_type, name, city, qty, rate, payload_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT OR IGNORE INTO listings
+                    (id, seller_id, seller_name, item_type, name, code_or_batch,
+                     mfg_company, expiry_date, days_to_expiry, city, qty, rate,
+                     details, uses, cold_chain, seller_upi_id, seller_qr_url, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        str(item["id"]),
-                        str(item.get("item_type") or "MEDICINE").upper(),
-                        str(item["name"]),
-                        str(item.get("city") or "Greater Noida"),
-                        int(item.get("qty") or 1),
-                        float(item.get("rate") or 100),
-                        json.dumps(item),
-                    ),
+                    row,
                 )
-        conn.commit()
-    finally:
-        conn.close()
 
 
-_init_db()
+init_db()
 
 
-class ListingCreatePayload(BaseModel):
+def get_current_user(
+    authorization: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise HTTPException(
+            status_code=401,
+            detail="Missing or invalid Bearer token.",
+        )
+    token = authorization.split(" ", 1)[1].strip()
+    claims = _decode_token(token)
+    user_id = str(claims.get("sub") or "")
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Invalid token subject.")
+
+    with get_conn() as conn:
+        user = conn.execute(
+            "SELECT id, name, email, role, city FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found.")
+
+    return {
+        "id": user["id"],
+        "name": user["name"],
+        "email": user["email"],
+        "role": user["role"],
+        "city": user["city"],
+    }
+
+
+def require_role(*allowed_roles: str):
+    def _dep(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        if current_user.get("role") not in allowed_roles:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Role '{current_user.get('role')}' is not authorized for this action.",
+            )
+        return current_user
+
+    return _dep
+
+
+class RegisterRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=160)
+    password: str = Field(min_length=4, max_length=128)
+    role: Literal["buyer", "seller"] = "buyer"
+    city: str = "Greater Noida"
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=160)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class ListingInput(BaseModel):
     id: Optional[str] = None
     item_type: str = "MEDICINE"
-    name: str
-    code_or_batch: Optional[str] = "BATCH-01"
-    mfg_company: Optional[str] = "Verified B2B Supplier"
-    expiry_date: Optional[str] = "2027-06-30"
+    name: str = Field(min_length=1, max_length=200)
+    code_or_batch: str = "BATCH-01"
+    mfg_company: str = "StockSwap Verified"
+    expiry_date: str = "2027-06-30"
     days_to_expiry: Optional[int] = 45
-    city: Optional[str] = "Greater Noida"
-    qty: int = Field(default=10, ge=1)
-    rate: float = Field(default=100, gt=0)
-    details: Optional[str] = ""
-    uses: Optional[str] = "Clinical B2B inventory"
-    cold_chain: Optional[bool] = False
-    seller_name: Optional[str] = DEFAULT_PAYEE_NAME
-    seller_upi_id: Optional[str] = DEFAULT_UPI_ID
-    seller_qr_url: Optional[str] = DEFAULT_QR_PATH
+    city: str = "Greater Noida"
+    qty: int = Field(ge=0, default=1)
+    rate: float = Field(ge=0, default=100)
+    details: str = ""
+    uses: str = ""
+    cold_chain: bool = False
 
 
-class OrderCreatePayload(BaseModel):
-    item_id: Optional[Any] = None
-    item_name: Optional[str] = "Medical Item"
-    qty: int = Field(default=1, ge=1)
-    total_amount: Optional[float] = None
-    paid_amount: Optional[float] = None
-    remaining_amount: Optional[float] = None
-    payment_plan: Optional[str] = "ADVANCE_40_DELIVERY_60"
-    upi_id: Optional[str] = DEFAULT_UPI_ID
-    upi_app: Optional[str] = "paytm"
-    otp: Optional[str] = "4829"
+class OrderCreateInput(BaseModel):
+    item_id: str = "MED-101"
+    item_name: str = Field(min_length=1, max_length=500)
+    qty: int = Field(ge=1, default=1)
+    total_amount: float = Field(ge=0)
+    payment_plan: Literal["FULL_100", "ADVANCE_40_DELIVERY_60"] = (
+        "ADVANCE_40_DELIVERY_60"
+    )
+    upi_id: str = DEFAULT_UPI_ID
+    upi_app: str = "paytm"
+    utr_ref: str = ""
+    otp: str = "4829"
+    recipient_name: str = ""
+    phone: str = ""
+    delivery_address: str = ""
+    idempotency_key: Optional[str] = None
 
 
-class AuthLoginPayload(BaseModel):
-    identifier: Optional[str] = None
-    email: Optional[str] = None
-    password: Optional[str] = None
-    role: Optional[str] = "buyer"
+class SettleBalanceInput(BaseModel):
+    otp: str = Field(min_length=1, max_length=20)
+    utr_ref: str = ""
 
 
-class AuthRegisterPayload(BaseModel):
-    full_name: Optional[str] = None
-    name: Optional[str] = None
-    phone: Optional[str] = ""
-    email: Optional[str] = ""
-    password: Optional[str] = ""
-    role: Optional[str] = "buyer"
-    city: Optional[str] = "Greater Noida"
-    drug_license: Optional[str] = ""
-    gstin: Optional[str] = ""
-    upi_id: Optional[str] = DEFAULT_UPI_ID
+def _compute_payment_split(
+    total_amount: float, plan: Literal["FULL_100", "ADVANCE_40_DELIVERY_60"]
+) -> tuple[float, float, str]:
+    total = round(float(total_amount), 2)
+    if plan == "ADVANCE_40_DELIVERY_60":
+        paid_now = round(total * 0.4, 2)
+        balance_due = round(total - paid_now, 2)
+        status = "ADVANCE_PAID_60_DUE" if balance_due > 0 else "PAID_IN_FULL"
+        return paid_now, balance_due, status
+    return total, 0.0, "PAID_IN_FULL"
 
 
-class AgentChatPayload(BaseModel):
-    message: str
-    role: Optional[str] = "buyer"
-    history: Optional[List[Dict[str, Any]]] = None
+def _issue_session(user_row: dict[str, Any]) -> dict[str, Any]:
+    now_ts = int(time.time())
+    token = _sign_token(
+        {
+            "sub": user_row["id"],
+            "role": user_row["role"],
+            "iat": now_ts,
+            "exp": now_ts + TOKEN_TTL_SECONDS,
+        }
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user_row["id"],
+            "name": user_row["name"],
+            "email": user_row["email"],
+            "role": user_row["role"],
+            "city": user_row["city"],
+        },
+    }
 
 
-def _query_listings(
-    q: str = "", city: str = "", item_type: str = ""
-) -> List[Dict[str, Any]]:
-    _init_db()
-    conn = _get_conn()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT payload_json FROM listings ORDER BY rowid DESC")
-        db_rows: List[Dict[str, Any]] = []
-        for r in cur.fetchall():
-            try:
-                parsed = json.loads(r["payload_json"])
-                if isinstance(parsed, dict):
-                    db_rows.append(parsed)
-            except Exception:
-                continue
-    finally:
-        conn.close()
-
-    q_clean = q.strip().lower()
-    city_clean = city.strip().lower()
-    type_clean = item_type.strip().upper()
-
-    result: List[Dict[str, Any]] = []
-    for row in db_rows:
-        if type_clean and str(row.get("item_type", "")).upper() != type_clean:
-            continue
-        if city_clean and city_clean not in str(row.get("city", "")).lower():
-            continue
-        if q_clean:
-            blob = " ".join(
-                str(row.get(k, ""))
-                for k in (
-                    "name",
-                    "uses",
-                    "details",
-                    "code_or_batch",
-                    "mfg_company",
-                    "item_type",
-                )
-            ).lower()
-            if q_clean not in blob:
-                continue
-        result.append(row)
-
-    return result
-
-
-@app.get("/")
 @app.get("/health")
-@app.get("/api/health")
-def health_check() -> Dict[str, Any]:
+def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "service": "StockSwap B2B Backend",
-        "default_upi": DEFAULT_UPI_ID,
-        "db_path": str(DB_PATH),
+        "service": "stockswap-b2b",
+        "db": str(DB_PATH),
     }
-
-
-@app.get("/api/listings")
-@app.get("/listings")
-@app.get("/api/v1/listings")
-def api_get_listings(
-    q: str = Query(default=""),
-    city: str = Query(default=""),
-    item_type: str = Query(default=""),
-) -> Dict[str, Any]:
-    rows = _query_listings(q=q, city=city, item_type=item_type)
-    return {"items": rows, "data": rows, "count": len(rows)}
-
-
-@app.post("/api/listings")
-@app.post("/listings")
-@app.post("/api/v1/listings")
-def api_create_listing(payload: ListingCreatePayload) -> Dict[str, Any]:
-    _init_db()
-    record: Dict[str, Any] = payload.model_dump()
-    if not record.get("id"):
-        record["id"] = f"LST-{os.urandom(2).hex().upper()}"
-    record["item_type"] = (record.get("item_type") or "MEDICINE").upper()
-    record["seller_upi_id"] = (
-        record.get("seller_upi_id") or ""
-    ).strip() or DEFAULT_UPI_ID
-    record["seller_name"] = (
-        record.get("seller_name") or ""
-    ).strip() or DEFAULT_PAYEE_NAME
-    record["seller_qr_url"] = (
-        record.get("seller_qr_url") or ""
-    ).strip() or DEFAULT_QR_PATH
-
-    conn = _get_conn()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            INSERT OR REPLACE INTO listings (id, item_type, name, city, qty, rate, payload_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(record["id"]),
-                str(record["item_type"]),
-                str(record["name"]),
-                str(record.get("city") or "Greater Noida"),
-                int(record.get("qty") or 1),
-                float(record.get("rate") or 100),
-                json.dumps(record),
-            ),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    return {"ok": True, "item": record, "data": record}
-
-
-@app.get("/api/orders")
-@app.get("/api/v1/orders")
-def api_get_orders() -> Dict[str, Any]:
-    _init_db()
-    conn = _get_conn()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT * FROM orders ORDER BY rowid DESC")
-        rows = [dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
-    return {"orders": rows, "count": len(rows)}
-
-
-@app.post("/api/orders")
-@app.post("/api/v1/orders")
-def api_create_order(payload: OrderCreatePayload) -> Dict[str, Any]:
-    _init_db()
-    order = payload.model_dump()
-    order["id"] = f"ORD-{os.urandom(3).hex().upper()}"
-    order["upi_id"] = (order.get("upi_id") or "").strip() or DEFAULT_UPI_ID
-    total_amt = float(order.get("total_amount") or 0)
-    paid_amt = float(order.get("paid_amount") or 0)
-    rem_amt = (
-        float(order["remaining_amount"])
-        if order.get("remaining_amount") is not None
-        else round(max(0.0, total_amt - paid_amt), 2)
-    )
-    order["total_amount"] = total_amt
-    order["paid_amount"] = paid_amt
-    order["remaining_amount"] = rem_amt
-
-    conn = _get_conn()
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            INSERT INTO orders (
-                id, item_id, item_name, qty, total_amount, paid_amount,
-                remaining_amount, payment_plan, upi_id, upi_app, otp
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                str(order["id"]),
-                str(order.get("item_id") or ""),
-                str(order.get("item_name") or "Medical Item"),
-                int(order.get("qty") or 1),
-                total_amt,
-                paid_amt,
-                rem_amt,
-                str(order.get("payment_plan") or "ADVANCE_40_DELIVERY_60"),
-                str(order["upi_id"]),
-                str(order.get("upi_app") or "paytm"),
-                str(order.get("otp") or "4829"),
-            ),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    return {"ok": True, "order": order, "data": order}
-
-
-@app.get("/api/blood")
-@app.get("/api/v1/blood")
-def api_get_blood(
-    city: str = Query(default=""),
-    group: str = Query(default=""),
-    radius_km: int = Query(default=35),
-) -> Dict[str, Any]:
-    blood_units = [
-        {
-            "id": "BLD-301",
-            "group": "O+",
-            "component": "PRBC (350ml)",
-            "city": "Greater Noida",
-            "distance_km": 14,
-            "units_available": 12,
-            "pickup_point": "Knowledge Park II Blood Desk",
-            "drop_point": "Partner Hospital Emergency Bay",
-            "cold_chain": "2°C–6°C",
-            "upi_id": DEFAULT_UPI_ID,
-        },
-        {
-            "id": "BLD-302",
-            "group": "A+",
-            "component": "FFP / Platelets",
-            "city": "Greater Noida",
-            "distance_km": 28,
-            "units_available": 8,
-            "pickup_point": "Alpha I Medical Hub",
-            "drop_point": "Verified ICU Dispatch",
-            "cold_chain": "2°C–6°C",
-            "upi_id": DEFAULT_UPI_ID,
-        },
-        {
-            "id": "BLD-303",
-            "group": "B+",
-            "component": "Whole Blood (450ml)",
-            "city": "Prayagraj",
-            "distance_km": 34,
-            "units_available": 6,
-            "pickup_point": "Phoolpur / Sahson Regional Point",
-            "drop_point": "Emergency Trauma Desk",
-            "cold_chain": "2°C–6°C",
-            "upi_id": DEFAULT_UPI_ID,
-        },
-    ]
-    max_r = max(30, min(40, radius_km))
-    filtered = [
-        u
-        for u in blood_units
-        if u["distance_km"] <= max_r
-        and (not city.strip() or city.strip().lower() in u["city"].lower())
-        and (not group.strip() or group.strip().lower() in u["group"].lower())
-    ]
-    return {"units": filtered, "data": filtered, "radius_km": max_r}
-
-
-@app.post("/api/auth/login")
-@app.post("/api/v1/auth/login")
-def api_auth_login(payload: AuthLoginPayload) -> Dict[str, Any]:
-    ident = (payload.identifier or payload.email or "Himanshu Kushwaha").strip()
-    role = (payload.role or "buyer").lower()
-    if role not in ("buyer", "seller"):
-        role = "buyer"
-
-    user = {
-        "name": ident,
-        "email": ident if "@" in ident else "user@stockswap.in",
-        "role": role,
-        "city": "Greater Noida",
-        "upi_id": DEFAULT_UPI_ID,
-    }
-    return {"ok": True, "token": "stockswap-local-token", "user": user}
 
 
 @app.post("/api/auth/register")
-@app.post("/api/v1/auth/register")
-def api_auth_register(payload: AuthRegisterPayload) -> Dict[str, Any]:
-    role = (payload.role or "buyer").lower()
-    if role not in ("buyer", "seller"):
-        role = "buyer"
+def register(req: RegisterRequest) -> dict[str, Any]:
+    email_norm = req.email.strip().lower()
+    now_ts = int(time.time())
+    user_id = f"USR-{int(time.time() * 1000)}"
+    pw_hash = _hash_password(req.password)
 
-    user = {
-        "name": (payload.full_name or payload.name or "Himanshu Kushwaha").strip(),
-        "email": (payload.email or "").strip(),
-        "phone": (payload.phone or "").strip(),
-        "role": role,
-        "city": (payload.city or "Greater Noida").strip(),
-        "drug_license": (payload.drug_license or "").strip(),
-        "gstin": (payload.gstin or "").strip(),
-        "upi_id": (payload.upi_id or "").strip() or DEFAULT_UPI_ID,
-    }
-    USERS_STORE.append(user)
-    return {"ok": True, "token": "stockswap-registered-token", "user": user}
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id FROM users WHERE email = ?", (email_norm,)
+        ).fetchone()
+        if existing:
+            raise HTTPException(status_code=409, detail="Email already registered.")
 
-
-def _generate_agent_reply(message: str, role: str) -> Dict[str, Any]:
-    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
-    if api_key.startswith("GEMINI_API_KEY="):
-        api_key = api_key.split("=", 1)[1].strip()
-
-    prompt = (
-        f"You are StockSwap B2B AI Copilot for a {role} in India. "
-        f"Help with B2B medicine deadstock search by name/formula/salt, hospital instruments, "
-        f"30-40 km blood availability with pickup/drop OTP, and 40% advance / UPI ({DEFAULT_UPI_ID}) settlement. "
-        f"Keep answers concise, practical, and clear. User query: {message}"
-    )
-
-    if api_key and not api_key.startswith("AQ."):
-        try:
-            from google import genai  # type: ignore
-
-            client = genai.Client(api_key=api_key)
-            resp = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt,
-            )
-            text_out = (getattr(resp, "text", None) or "").strip()
-            if text_out:
-                return {
-                    "reply": text_out,
-                    "text": text_out,
-                    "message": text_out,
-                    "response": text_out,
-                    "tools_used": [{"tool": "gemini_copilot"}],
-                    "toolsUsed": [{"tool": "gemini_copilot"}],
-                }
-        except Exception:
-            pass
-
-    q_low = message.lower()
-    if "blood" in q_low:
-        fallback_text = (
-            f"Blood dispatch (30–40 km): O+, A+, aur B+ units Greater Noida & Prayagraj zones mein available hain. "
-            f"Pickup/Drop OTP ke saath 40% advance ya UPI ({DEFAULT_UPI_ID}) se settle kar sakte hain."
+        conn.execute(
+            """
+            INSERT INTO users (id, name, email, password_hash, role, city, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                user_id,
+                req.name.strip(),
+                email_norm,
+                pw_hash,
+                req.role,
+                req.city.strip() or "Greater Noida",
+                now_ts,
+            ),
         )
-    elif "upi" in q_low or "pay" in q_low or "40%" in q_low:
-        fallback_text = (
-            f"Payment & Settlement: Default UPI ID {DEFAULT_UPI_ID} (Paytm / Google Pay / PhonePe) aur QR supported hain. "
-            f"Aap 40% Advance + 60% Delivery ya 100% Upfront plan chun sakte hain."
-        )
-    else:
-        matches = _query_listings(q=message)
-        if matches:
-            names = ", ".join(str(m.get("name")) for m in matches[:3])
-            fallback_text = (
-                f"StockSwap ({role.upper()}) matches: {names}. "
-                f"Batch, expiry, aur 40% advance UPI ({DEFAULT_UPI_ID}) ke liye card par Order / UPI click karein."
+        row = conn.execute(
+            "SELECT id, name, email, role, city FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+
+    assert row is not None
+    return _issue_session(dict(row))
+
+
+@app.post("/api/auth/login")
+def login(req: LoginRequest) -> dict[str, Any]:
+    email_norm = req.email.strip().lower()
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id, name, email, password_hash, role, city FROM users WHERE email = ?",
+            (email_norm,),
+        ).fetchone()
+
+    if not row or not _verify_password(req.password, row["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+
+    return _issue_session(dict(row))
+
+
+@app.get("/api/listings")
+def get_listings(
+    q: str = Query(default=""),
+    city: str = Query(default=""),
+) -> dict[str, Any]:
+    q_norm = q.strip().lower()
+    c_norm = city.strip().lower()
+
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM listings ORDER BY created_at DESC, rowid DESC"
+        ).fetchall()
+
+    items: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        item["cold_chain"] = bool(item.get("cold_chain"))
+        if c_norm and c_norm not in str(item.get("city") or "").lower():
+            continue
+        if q_norm:
+            hay = " ".join(
+                str(item.get(k) or "")
+                for k in ("name", "uses", "details", "code_or_batch", "mfg_company")
+            ).lower()
+            if q_norm not in hay:
+                continue
+        items.append(item)
+
+    return {"items": items, "count": len(items)}
+
+
+@app.post("/api/listings")
+def create_or_update_listing(
+    payload: ListingInput,
+    current_user: dict[str, Any] = Depends(require_role("seller")),
+) -> dict[str, Any]:
+    now_ts = int(time.time())
+    listing_id = (payload.id or "").strip() or f"LST-{int(time.time() * 1000) % 100000}"
+
+    with get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id, seller_id, created_at FROM listings WHERE id = ?",
+            (listing_id,),
+        ).fetchone()
+        if existing and existing["seller_id"] and existing["seller_id"] != current_user["id"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot modify another seller's listing.",
             )
+
+        created_at = int(existing["created_at"]) if existing else now_ts
+        conn.execute(
+            """
+            INSERT INTO listings (
+                id, seller_id, seller_name, item_type, name, code_or_batch,
+                mfg_company, expiry_date, days_to_expiry, city, qty, rate,
+                details, uses, cold_chain, seller_upi_id, seller_qr_url, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                item_type=excluded.item_type,
+                name=excluded.name,
+                code_or_batch=excluded.code_or_batch,
+                mfg_company=excluded.mfg_company,
+                expiry_date=excluded.expiry_date,
+                days_to_expiry=excluded.days_to_expiry,
+                city=excluded.city,
+                qty=excluded.qty,
+                rate=excluded.rate,
+                details=excluded.details,
+                uses=excluded.uses,
+                cold_chain=excluded.cold_chain
+            """,
+            (
+                listing_id,
+                current_user["id"],
+                current_user["name"],
+                payload.item_type.upper(),
+                payload.name.strip(),
+                payload.code_or_batch.strip() or "BATCH-01",
+                payload.mfg_company.strip() or "StockSwap Verified",
+                payload.expiry_date.strip() or "2027-06-30",
+                payload.days_to_expiry,
+                payload.city.strip() or "Greater Noida",
+                int(payload.qty),
+                float(payload.rate),
+                payload.details.strip(),
+                payload.uses.strip(),
+                1 if payload.cold_chain else 0,
+                DEFAULT_UPI_ID,
+                DEFAULT_QR_PATH,
+                created_at,
+            ),
+        )
+        saved = conn.execute(
+            "SELECT * FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+
+    assert saved is not None
+    item = dict(saved)
+    item["cold_chain"] = bool(item.get("cold_chain"))
+    return {"item": item, "status": "saved"}
+
+
+@app.delete("/api/listings/{listing_id}")
+def delete_listing(
+    listing_id: str,
+    current_user: dict[str, Any] = Depends(require_role("seller")),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id, seller_id FROM listings WHERE id = ?", (listing_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Listing not found.")
+        if row["seller_id"] and row["seller_id"] != current_user["id"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Cannot delete another seller's listing.",
+            )
+        conn.execute("DELETE FROM listings WHERE id = ?", (listing_id,))
+    return {"deleted": True, "id": listing_id}
+
+
+@app.post("/api/orders")
+def create_order(
+    payload: OrderCreateInput,
+    current_user: dict[str, Any] = Depends(require_role("buyer")),
+    x_idempotency_key: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    idem_key = (x_idempotency_key or payload.idempotency_key or "").strip() or None
+    now_ts = int(time.time())
+
+    with get_conn() as conn:
+        if idem_key:
+            dup = conn.execute(
+                "SELECT * FROM orders WHERE idempotency_key = ?", (idem_key,)
+            ).fetchone()
+            if dup:
+                return {"order": dict(dup), "status": "idempotent_replay"}
+
+        paid_now, balance_due, payment_status = _compute_payment_split(
+            payload.total_amount, payload.payment_plan
+        )
+        order_id = f"ORD-{int(time.time() * 1000) % 1000000}"
+
+        conn.execute(
+            """
+            INSERT INTO orders (
+                id, buyer_id, item_id, item_name, qty, total_amount, paid_amount,
+                balance_due, payment_plan, payment_status, upi_id, upi_app,
+                utr_ref, otp, recipient_name, phone, delivery_address,
+                idempotency_key, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                order_id,
+                current_user["id"],
+                payload.item_id,
+                payload.item_name.strip(),
+                int(payload.qty),
+                round(float(payload.total_amount), 2),
+                paid_now,
+                balance_due,
+                payload.payment_plan,
+                payment_status,
+                payload.upi_id.strip() or DEFAULT_UPI_ID,
+                payload.upi_app.strip() or "paytm",
+                payload.utr_ref.strip(),
+                payload.otp.strip() or "4829",
+                payload.recipient_name.strip() or current_user["name"],
+                payload.phone.strip(),
+                payload.delivery_address.strip(),
+                idem_key,
+                now_ts,
+                now_ts,
+            ),
+        )
+        saved = conn.execute(
+            "SELECT * FROM orders WHERE id = ?", (order_id,)
+        ).fetchone()
+
+    assert saved is not None
+    return {"order": dict(saved), "status": "created"}
+
+
+@app.get("/api/orders")
+def list_orders(
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        if current_user.get("role") == "seller":
+            rows = conn.execute(
+                "SELECT * FROM orders ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
         else:
-            fallback_text = (
-                f"StockSwap B2B Copilot ({role.upper()}): Aap medicine name, salt/formula, hospital instrument, "
-                f"30–40 km blood stock, ya UPI ({DEFAULT_UPI_ID}) payment ke baare mein pooch sakte hain."
-            )
+            rows = conn.execute(
+                "SELECT * FROM orders WHERE buyer_id = ? ORDER BY created_at DESC, rowid DESC",
+                (current_user["id"],),
+            ).fetchall()
 
-    return {
-        "reply": fallback_text,
-        "text": fallback_text,
-        "message": fallback_text,
-        "response": fallback_text,
-        "tools_used": [{"tool": "stockswap_catalog_engine"}],
-        "toolsUsed": [{"tool": "stockswap_catalog_engine"}],
-    }
+    orders = [dict(r) for r in rows]
+    return {"orders": orders, "count": len(orders)}
 
 
-@app.post("/api/agent/chat")
-@app.post("/api/v1/agent/chat")
-def api_agent_chat(payload: AgentChatPayload) -> Dict[str, Any]:
-    if not payload.message.strip():
-        raise HTTPException(status_code=400, detail="Message cannot be empty")
-    role = (payload.role or "buyer").lower()
-    return _generate_agent_reply(message=payload.message.strip(), role=role)
+@app.post("/api/orders/{order_id}/settle-balance")
+def settle_order_balance(
+    order_id: str,
+    req: SettleBalanceInput,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM orders WHERE id = ?", (order_id,)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Order not found.")
 
+        is_owner = row["buyer_id"] == current_user["id"]
+        is_seller = current_user.get("role") == "seller"
+        if not (is_owner or is_seller):
+            raise HTTPException(status_code=403, detail="Not allowed to settle this order.")
 
-for mod in (extra_features_mod, delete_route_mod):
-    if mod and hasattr(mod, "router"):
-        try:
-            app.include_router(mod.router)
-        except Exception:
-            pass
+        if req.otp.strip() != str(row["otp"]).strip():
+            raise HTTPException(status_code=400, detail="Invalid pickup/drop OTP.")
+
+        total = round(float(row["total_amount"]), 2)
+        next_utr = req.utr_ref.strip() or str(row["utr_ref"] or "")
+        now_ts = int(time.time())
+
+        conn.execute(
+            """
+            UPDATE orders
+            SET paid_amount = ?,
+                balance_due = 0.0,
+                payment_status = 'DELIVERED_SETTLED',
+                utr_ref = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (total, next_utr, now_ts, order_id),
+        )
+        updated = conn.execute(
+            "SELECT * FROM orders WHERE id = ?", (order_id,)
+        ).fetchone()
+
+    assert updated is not None
+    return {"order": dict(updated), "status": "settled"}

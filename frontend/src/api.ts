@@ -1,185 +1,249 @@
-export const API_BASE =
-  (import.meta as unknown as { env?: { VITE_API_BASE?: string } }).env
-    ?.VITE_API_BASE ||
-  (import.meta as unknown as { env?: { VITE_API_URL?: string } }).env
-    ?.VITE_API_URL ||
-  "http://127.0.0.1:8000";
-
+export type UserRole = "buyer" | "seller";
 export type StockSwapRole = "buyer" | "seller";
-export type AgentChatRole = StockSwapRole;
 
 export interface SessionUser {
+  id?: string;
   name?: string;
   email?: string;
-  phone?: string;
-  role?: StockSwapRole;
+  role?: UserRole;
   city?: string;
+  phone?: string;
+  upi_id?: string;
   drug_license?: string;
   gstin?: string;
-  upi_id?: string;
   isDemo?: boolean;
-  [key: string]: unknown;
+}
+
+export interface OrderRecord {
+  id: string;
+  buyer_id?: string;
+  item_id: string;
+  item_name: string;
+  qty: number;
+  total_amount: number;
+  paid_amount: number;
+  balance_due: number;
+  payment_plan: string;
+  payment_status: string;
+  upi_id: string;
+  upi_app: string;
+  utr_ref?: string;
+  otp: string;
+  recipient_name?: string;
+  phone?: string;
+  delivery_address?: string;
+  created_at?: number;
+  updated_at?: number;
 }
 
 export interface AgentChatHistoryItem {
-  role: "user" | "assistant" | StockSwapRole;
-  content?: string;
-  text?: string;
-}
-
-export interface AgentChatMessage {
   role: "user" | "assistant";
   content: string;
 }
 
-export interface AgentChatPayload {
-  message: string;
-  role?: StockSwapRole;
-  history?: AgentChatHistoryItem[] | AgentChatMessage[];
-}
-
-export interface AgentToolCallItem {
+export interface AgentChatToolUsed {
   tool: string;
+  detail?: string;
 }
 
 export interface AgentChatResponse {
   reply: string;
-  text: string;
-  message: string;
-  response: string;
-  tools_used: AgentToolCallItem[];
-  toolsUsed: AgentToolCallItem[];
-  data?: unknown;
+  role?: StockSwapRole;
+  tools_used?: Array<AgentChatToolUsed | string>;
 }
 
-async function requestJson<T = unknown>(
+export const API_BASE =
+  (import.meta as unknown as { env?: Record<string, string> }).env
+    ?.VITE_API_BASE_URL || "http://127.0.0.1:8000";
+
+const TOKEN_STORAGE_KEY = "stockswap_token";
+
+export function setAuthToken(token: string | null | undefined): void {
+  if (token && token.trim()) {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token.trim());
+  } else {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
+export function getAuthToken(): string | null {
+  return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+async function requestJson<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const normalizedBase = API_BASE.replace(/\/+$/, "");
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  const url = `${normalizedBase}${normalizedPath}`;
-
-  const headers = new Headers(options.headers || {});
-  if (!headers.has("Content-Type") && !(options.body instanceof FormData)) {
-    headers.set("Content-Type", "application/json");
+  const token = getAuthToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(options.headers as Record<string, string> | undefined),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(url, {
+  const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     headers,
   });
 
   if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+    let message = `HTTP ${res.status}`;
+    try {
+      const errBody = (await res.json()) as { detail?: string };
+      if (errBody?.detail) message = errBody.detail;
+    } catch {
+      // ignore non-json error response
+    }
+    throw new Error(message);
   }
 
-  const contentType = res.headers.get("content-type") || "";
-  if (contentType.includes("application/json")) {
-    return (await res.json()) as T;
-  }
-  return (await res.text()) as unknown as T;
+  return (await res.json()) as T;
 }
 
-export async function apiFetch<T = unknown>(
-  path: string,
-  options: RequestInit = {}
-): Promise<T> {
-  return requestJson<T>(path, options);
+export async function registerUser(payload: {
+  name: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  city?: string;
+  phone?: string;
+  upi_id?: string;
+  drug_license?: string;
+  gstin?: string;
+  isDemo?: boolean;
+}): Promise<{ access_token: string; user: SessionUser }> {
+  const data = await requestJson<{ access_token: string; user: SessionUser }>(
+    "/api/auth/register",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  setAuthToken(data.access_token);
+  return data;
 }
 
-export async function getListings(params?: Record<string, string>) {
-  const qs = new URLSearchParams();
-  if (params) {
-    Object.entries(params).forEach(([k, v]) => {
-      if (v !== undefined && v !== null && String(v).trim() !== "") {
-        qs.set(k, String(v));
-      }
-    });
-  }
-  const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return requestJson(`/api/listings${suffix}`);
+export async function loginUser(payload: {
+  email: string;
+  password: string;
+}): Promise<{ access_token: string; user: SessionUser }> {
+  const data = await requestJson<{ access_token: string; user: SessionUser }>(
+    "/api/auth/login",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  setAuthToken(data.access_token);
+  return data;
 }
 
-export async function listCatalog(params?: Record<string, string>) {
-  return getListings(params);
+export async function getListings(params: {
+  q?: string;
+  city?: string;
+}): Promise<{ items: Array<Record<string, unknown>>; count: number }> {
+  const search = new URLSearchParams();
+  if (params.q) search.set("q", params.q);
+  if (params.city) search.set("city", params.city);
+  const qs = search.toString();
+  return requestJson<{ items: Array<Record<string, unknown>>; count: number }>(
+    `/api/listings${qs ? `?${qs}` : ""}`
+  );
 }
 
-export async function createListing(body: Record<string, unknown>) {
-  return requestJson(`/api/listings`, {
+export async function createListing(
+  payload: Record<string, unknown>
+): Promise<{ item: Record<string, unknown>; status: string }> {
+  return requestJson<{ item: Record<string, unknown>; status: string }>(
+    "/api/listings",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function deleteListing(
+  listingId: string | number
+): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    `/api/listings/${encodeURIComponent(String(listingId))}`,
+    {
+      method: "DELETE",
+    }
+  );
+}
+
+export async function createOrder(
+  payload: Record<string, unknown>,
+  idempotencyKey?: string
+): Promise<{ order: OrderRecord; status: string }> {
+  const key =
+    idempotencyKey ||
+    (typeof payload.idempotency_key === "string"
+      ? payload.idempotency_key
+      : undefined);
+  return requestJson<{ order: OrderRecord; status: string }>("/api/orders", {
     method: "POST",
-    body: JSON.stringify(body),
-  });
-}
-
-export async function createOrder(body: Record<string, unknown>) {
-  return requestJson(`/api/orders`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
-}
-
-export async function getBloodAvailability(params?: Record<string, string>) {
-  const qs = new URLSearchParams();
-  if (params) {
-    Object.entries(params).forEach(([k, v]) => {
-      if (v !== undefined && v !== null && String(v).trim() !== "") {
-        qs.set(k, String(v));
-      }
-    });
-  }
-  const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return requestJson(`/api/blood${suffix}`);
-}
-
-export async function sendAgentChat(
-  payload: AgentChatPayload
-): Promise<AgentChatResponse> {
-  const raw = await requestJson<Record<string, unknown>>(`/api/agent/chat`, {
-    method: "POST",
+    headers: key ? { "X-Idempotency-Key": key } : undefined,
     body: JSON.stringify(payload),
   });
-
-  const rawCandidate =
-    raw?.reply ?? raw?.text ?? raw?.message ?? raw?.response ?? "";
-  const safeText: string =
-    typeof rawCandidate === "string" ? rawCandidate : String(rawCandidate || "");
-
-  const rawTools = Array.isArray(raw?.tools_used)
-    ? raw.tools_used
-    : Array.isArray(raw?.toolsUsed)
-    ? raw.toolsUsed
-    : [];
-
-  const normalizedTools: AgentToolCallItem[] = rawTools
-    .map((item) => {
-      if (typeof item === "string") return { tool: item };
-      if (item && typeof item === "object" && "tool" in item) {
-        return { tool: String((item as { tool?: unknown }).tool ?? "") };
-      }
-      return { tool: "" };
-    })
-    .filter((item) => item.tool.length > 0);
-
-  return {
-    data: raw?.data,
-    reply: safeText,
-    text: safeText,
-    message: safeText,
-    response: safeText,
-    tools_used: normalizedTools,
-    toolsUsed: normalizedTools,
-  };
 }
 
-export default {
-  API_BASE,
-  apiFetch,
-  getListings,
-  listCatalog,
-  createListing,
-  createOrder,
-  getBloodAvailability,
-  sendAgentChat,
-};
+export async function getOrders(): Promise<{
+  orders: OrderRecord[];
+  count: number;
+}> {
+  return requestJson<{ orders: OrderRecord[]; count: number }>("/api/orders");
+}
+
+export async function settleOrderBalance(
+  orderId: string,
+  payload: { otp: string; utr_ref?: string }
+): Promise<{ order: OrderRecord; status: string }> {
+  return requestJson<{ order: OrderRecord; status: string }>(
+    `/api/orders/${encodeURIComponent(orderId)}/settle-balance`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function sendAgentChat(payload: {
+  message: string;
+  role?: StockSwapRole;
+  history?: AgentChatHistoryItem[];
+}): Promise<AgentChatResponse> {
+  try {
+    const res = await requestJson<AgentChatResponse>("/api/agent/chat", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const rawTools = Array.isArray(res.tools_used) ? res.tools_used : [];
+    const normalizedTools: AgentChatToolUsed[] = rawTools.map((entry) =>
+      typeof entry === "string" ? { tool: entry } : entry
+    );
+    return {
+      ...res,
+      tools_used: normalizedTools,
+    };
+  } catch {
+    const activeRole = payload.role || "buyer";
+    const q = payload.message.trim();
+    if (activeRole === "seller") {
+      return {
+        role: "seller",
+        tools_used: [{ tool: "local_seller_copilot" }],
+        reply: `Seller Copilot: "${q || "stock"}" ke liye batch, expiry date, city, quantity aur unit rate clear rakhein. Near-expiry (<=60 days) items jaldi rescue hote hain.`,
+      };
+    }
+    return {
+      role: "buyer",
+      tools_used: [{ tool: "local_buyer_copilot" }],
+      reply: `Buyer Copilot: "${q || "medicines"}" ko search bar mein medicine name, salt/formula, ya city se filter karein. Checkout mein 40% advance + 60% delivery ya 100% upfront UPI (kushwaha36@ptyes) select kar sakte hain.`,
+    };
+  }
+}

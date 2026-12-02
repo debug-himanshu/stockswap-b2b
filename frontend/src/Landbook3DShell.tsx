@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import * as api from "./api";
-import type { SessionUser } from "./api";
+import type { OrderRecord, SessionUser } from "./api";
 import BloodQuickPage from "./BloodQuickPage";
 import { LoginPage } from "./LoginPage";
 import StockSwapAgent from "./stockswapAgent";
@@ -680,6 +680,7 @@ function StockSwapLandbookApp() {
   const [motionScale, setMotionScale] = useState<number>(1.2);
   const [motionMode, setMotionMode] = useState<MotionMode>("orbit");
   const [items, setItems] = useState<CatalogItem[]>(FALLBACK_CATALOG);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [syncingDb, setSyncingDb] = useState<boolean>(false);
   const [bannerMsg, setBannerMsg] = useState<string>("");
 
@@ -711,6 +712,10 @@ function StockSwapLandbookApp() {
   const [paymentPlan, setPaymentPlan] =
     useState<PaymentPlan>("ADVANCE_40_DELIVERY_60");
   const [selectedUpiApp, setSelectedUpiApp] = useState<UpiAppChoice>("paytm");
+  const [utrRef, setUtrRef] = useState<string>("");
+  const [checkoutIdempotencyKey, setCheckoutIdempotencyKey] = useState<string>(
+    () => `idem-${Date.now()}`
+  );
   const [customUpiId, setCustomUpiId] = useState<string>(DEFAULT_UPI_ID);
   const [customPayeeName, setCustomPayeeName] =
     useState<string>(DEFAULT_PAYEE_NAME);
@@ -737,18 +742,9 @@ function StockSwapLandbookApp() {
         q: qVal.trim(),
         city: cityVal.trim(),
       });
-      const payload = (res as { data?: unknown; items?: unknown }) ?? res;
-      const rows = Array.isArray(payload)
-        ? payload
-        : Array.isArray((payload as { items?: unknown }).items)
-        ? (payload as { items: CatalogItem[] }).items
-        : Array.isArray((payload as { data?: { items?: unknown } }).data?.items)
-        ? ((payload as { data: { items: CatalogItem[] } }).data
-            .items as CatalogItem[])
-        : Array.isArray((payload as { data?: unknown }).data)
-        ? ((payload as { data: CatalogItem[] }).data as CatalogItem[])
+      const rows = Array.isArray(res?.items)
+        ? (res.items as unknown as CatalogItem[])
         : null;
-
       if (rows && rows.length > 0) {
         setItems(rows);
       }
@@ -756,6 +752,18 @@ function StockSwapLandbookApp() {
       // Keep local catalog fallback smoothly
     }
     setSyncingDb(false);
+  };
+
+  const syncOrdersFromDb = async () => {
+    if (!api.getAuthToken()) return;
+    try {
+      const res = await api.getOrders();
+      if (Array.isArray(res?.orders)) {
+        setOrders(res.orders);
+      }
+    } catch {
+      // ignore if token not active yet
+    }
   };
 
   useEffect(() => {
@@ -839,7 +847,7 @@ function StockSwapLandbookApp() {
       : (params.uses || "").trim() || "Clinical B2B inventory";
 
     const draft: CatalogItem = {
-      id: `LST-${Date.now().toString().slice(-4)}`,
+      id: `LST-${Date.now().toString().slice(-5)}`,
       item_type: params.itemType,
       name: finalName,
       code_or_batch: (params.batch || "").trim() || "BATCH-01",
@@ -858,15 +866,14 @@ function StockSwapLandbookApp() {
 
     try {
       await api.createListing(draft as unknown as Record<string, unknown>);
+      void syncListingsFromDb(searchQuery, cityFilter);
     } catch {
-      // Optimistic fallback
+      setItems((prev) => [draft, ...prev]);
     }
 
-    setItems((prev) => [draft, ...prev]);
     setBannerMsg(
-      `Listing published & synced: ${draft.name} · Batch ${draft.code_or_batch} · Exp ${draft.expiry_date} · ${draft.city} (${draft.qty} units @ ₹${draft.rate})`
+      `Listing published: ${draft.name} · Batch ${draft.code_or_batch} · Exp ${draft.expiry_date} · ${draft.city} (${draft.qty} units @ ₹${draft.rate})`
     );
-    void syncListingsFromDb(searchQuery, cityFilter);
     return draft;
   };
 
@@ -889,7 +896,7 @@ function StockSwapLandbookApp() {
         updatedItem as unknown as Record<string, unknown>
       );
     } catch {
-      // Keep local state updated
+      // keep local optimistic state
     }
 
     setBannerMsg(
@@ -899,7 +906,7 @@ function StockSwapLandbookApp() {
     );
   };
 
-  const handleRemoveProduct = (item: CatalogItem) => {
+  const handleRemoveProduct = async (item: CatalogItem) => {
     setItems((prev) =>
       prev.filter((row) => String(row.id) !== String(item.id))
     );
@@ -907,6 +914,11 @@ function StockSwapLandbookApp() {
       prev.filter((entry) => String(entry.item.id) !== String(item.id))
     );
     setSuggestedItemIds((prev) => prev.filter((id) => id !== String(item.id)));
+    try {
+      await api.deleteListing(item.id);
+    } catch {
+      // keep removed locally
+    }
     setBannerMsg(`Removed product from catalog: ${item.name}`);
   };
 
@@ -941,6 +953,7 @@ function StockSwapLandbookApp() {
     }
     const safeQty = Math.max(1, qtyToAdd);
     setOrderStatus("");
+    setCheckoutIdempotencyKey(`idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
     setCart((prev) => {
       const existing = prev.find((c) => String(c.item.id) === String(item.id));
       if (existing) {
@@ -1133,7 +1146,6 @@ function StockSwapLandbookApp() {
   ) => {
     if (cart.length === 0) return;
     const total = cartSummary.totalAmount;
-    const remaining = Math.round((total - activePayNow) * 100) / 100;
     const combinedNames = cart
       .map((c) => `${c.item.name} x${c.qty}`)
       .join(", ");
@@ -1145,33 +1157,55 @@ function StockSwapLandbookApp() {
       deliveryAddress.state.trim()
     } - ${deliveryAddress.pincode.trim()}`;
 
-    try {
-      await api.createOrder({
-        item_id: cart.map((c) => c.item.id).join(","),
-        item_name: combinedNames,
-        qty: cartSummary.totalUnits,
-        total_amount: total,
-        paid_amount: activePayNow,
-        remaining_amount: remaining,
-        payment_plan: paymentPlan,
-        upi_id: activeUpi,
-        upi_app: selectedUpiApp,
-        otp: handoffOtp,
-        delivery_address: fullAddressText,
-        recipient_name: deliveryAddress.recipientName.trim(),
-        phone: deliveryAddress.phone.trim(),
-      });
-    } catch {
-      // Local feedback fallback
-    }
+    const idemKey = checkoutIdempotencyKey;
 
-    setOrderStatus(
-      `Order confirmed via ${selectedUpiApp.toUpperCase()} → ${activeUpi} for ${
-        cart.length
-      } item(s). Pay Now: ₹${activePayNow} | Balance: ₹${remaining} | Deliver to: ${
-        deliveryAddress.recipientName
-      } (${fullAddressText}) | OTP: ${handoffOtp}`
-    );
+    try {
+      const res = await api.createOrder(
+        {
+          item_id: cart.map((c) => c.item.id).join(","),
+          item_name: combinedNames,
+          qty: cartSummary.totalUnits,
+          total_amount: total,
+          payment_plan: paymentPlan,
+          upi_id: activeUpi,
+          upi_app: selectedUpiApp,
+          utr_ref: utrRef.trim(),
+          otp: handoffOtp,
+          delivery_address: fullAddressText,
+          recipient_name: deliveryAddress.recipientName.trim(),
+          phone: deliveryAddress.phone.trim(),
+          idempotency_key: idemKey,
+        },
+        idemKey
+      );
+      const savedOrder = res.order;
+      setOrderStatus(
+        `Order ${savedOrder.id} [${savedOrder.payment_status}] — Total: ₹${savedOrder.total_amount} | Paid Now: ₹${savedOrder.paid_amount} | Balance Due: ₹${savedOrder.balance_due} | OTP: ${savedOrder.otp}`
+      );
+      setCheckoutIdempotencyKey(`idem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+      void syncOrdersFromDb();
+    } catch (err) {
+      const fallbackBalance = Math.round((total - activePayNow) * 100) / 100;
+      const msg = err instanceof Error ? err.message : "Backend sync pending";
+      setOrderStatus(
+        `Local checkout preview (${msg}) — Total: ₹${total} | Paid Now: ₹${activePayNow} | Balance: ₹${fallbackBalance} | OTP: ${handoffOtp}`
+      );
+    }
+  };
+
+  const handleSettleBalance = async (orderId: string) => {
+    try {
+      await api.settleOrderBalance(orderId, {
+        otp: handoffOtp,
+        utr_ref: utrRef.trim(),
+      });
+      setBannerMsg(`Order ${orderId} balance settled (₹0 due).`);
+      void syncOrdersFromDb();
+    } catch (err) {
+      setBannerMsg(
+        err instanceof Error ? err.message : "Could not settle order balance."
+      );
+    }
   };
 
   const handleAuthSuccess = (userData?: SessionUser) => {
@@ -1195,13 +1229,15 @@ function StockSwapLandbookApp() {
     }
     setActiveAuthPage(null);
     void syncListingsFromDb(searchQuery, cityFilter);
+    void syncOrdersFromDb();
   };
 
   const handleLogout = () => {
+    api.setAuthToken(null);
     localStorage.removeItem("stockswap_user");
-    localStorage.removeItem("stockswap_token");
     sessionStorage.removeItem("stockswap_user");
     setCurrentUser(null);
+    setOrders([]);
     setRole("buyer");
     setCart([]);
     setCheckoutPage("none");
@@ -1308,8 +1344,8 @@ function StockSwapLandbookApp() {
           <div className="lb-card flex flex-col justify-between p-6 lg:col-span-8">
             <div>
               <span className="inline-block rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 font-mono text-[11px] text-zinc-600">
-                B2B MEDICAL EXCHANGE · HINDI/ENGLISH VOICE · AUTO-SYNC DB · CART →
-                ADDRESS → PAYMENT
+                B2B MEDICAL EXCHANGE · RBAC AUTH · BALANCE LEDGER · HINDI/ENGLISH
+                VOICE
               </span>
               <h1 className="mt-4 text-2xl font-semibold tracking-[-0.03em] text-zinc-950 sm:text-4xl sm:leading-[1.12]">
                 Medical deadstock exchange, emergency blood network &amp; voice
@@ -1318,7 +1354,7 @@ function StockSwapLandbookApp() {
               <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-zinc-600">
                 Seller voice automatically lists products in English without
                 adding to cart; customer voice highlights matching items up
-                front so you can add them manually to cart.
+                front; orders track paid advance and remaining delivery balance.
               </p>
             </div>
 
@@ -1333,10 +1369,10 @@ function StockSwapLandbookApp() {
               </div>
               <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3">
                 <div className="font-mono text-[10px] text-zinc-400">
-                  CART ITEMS
+                  ORDERS TRACKED
                 </div>
                 <div className="mt-0.5 text-base font-semibold">
-                  {cart.length} ({cartSummary.totalUnits} qty)
+                  {orders.length}
                 </div>
               </div>
               <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3">
@@ -1677,20 +1713,6 @@ function StockSwapLandbookApp() {
             </div>
           </div>
 
-          {searchQuery.trim() && (
-            <div className="mt-3 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-xs text-zinc-600">
-              Showing{" "}
-              <span className="font-semibold text-zinc-950">
-                {filteredItems.length}
-              </span>{" "}
-              matching medicine / formula / batch / instrument options for{" "}
-              <span className="font-mono font-semibold text-emerald-700">
-                "{searchQuery.trim()}"
-              </span>
-              .
-            </div>
-          )}
-
           <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             {filteredItems.map((item) => {
               const inCart = cart.find(
@@ -1795,7 +1817,7 @@ function StockSwapLandbookApp() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleRemoveProduct(item)}
+                        onClick={() => void handleRemoveProduct(item)}
                         className="ml-auto rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
                       >
                         Remove
@@ -1944,6 +1966,43 @@ function StockSwapLandbookApp() {
             </div>
           )}
         </section>
+
+        {orders.length > 0 && (
+          <section className="lb-card mt-8 p-6">
+            <h2 className="text-lg font-semibold tracking-tight">
+              Orders &amp; Advance / Balance Ledger ({orders.length})
+            </h2>
+            <div className="mt-4 space-y-2.5">
+              {orders.map((ord) => (
+                <div
+                  key={ord.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-zinc-200/80 bg-zinc-50/70 px-4 py-3 text-xs"
+                >
+                  <div>
+                    <div className="font-semibold text-zinc-950">
+                      {ord.id} · {ord.item_name}
+                    </div>
+                    <div className="font-mono text-[11px] text-zinc-500">
+                      Status: {ord.payment_status} · Total: ₹{ord.total_amount}{" "}
+                      · Paid: ₹{ord.paid_amount} · Due: ₹{ord.balance_due} ·
+                      OTP: {ord.otp}
+                    </div>
+                  </div>
+
+                  {Number(ord.balance_due) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSettleBalance(ord.id)}
+                      className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      Settle Due (₹{ord.balance_due})
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
       </main>
 
       {checkoutPage === "address" && cart.length > 0 && (
@@ -2221,7 +2280,7 @@ function StockSwapLandbookApp() {
                 <div className="text-zinc-600">{formattedAddressPreview}</div>
               </div>
 
-              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
                 <div>
                   <label className="block font-mono text-[11px] text-zinc-500">
                     PAYMENT PLAN
@@ -2248,6 +2307,19 @@ function StockSwapLandbookApp() {
                     type="text"
                     value={handoffOtp}
                     onChange={(e) => setHandoffOtp(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-zinc-200 px-3 py-2 font-mono text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-mono text-[11px] text-zinc-500">
+                    UTR / TXN REF (OPTIONAL)
+                  </label>
+                  <input
+                    type="text"
+                    value={utrRef}
+                    onChange={(e) => setUtrRef(e.target.value)}
+                    placeholder="e.g. 633712345678"
                     className="mt-1 w-full rounded-xl border border-zinc-200 px-3 py-2 font-mono text-sm"
                   />
                 </div>
