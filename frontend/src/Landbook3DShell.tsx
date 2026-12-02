@@ -12,6 +12,30 @@ type PaymentPlan = "FULL_100" | "ADVANCE_40_DELIVERY_60";
 type MotionMode = "orbit" | "pulse" | "scan";
 type UpiAppChoice = "gpay" | "paytm" | "phonepe" | "generic";
 type CheckoutStepPage = "none" | "address" | "payment";
+type VoiceLang = "hi-IN" | "en-IN";
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
 
 const DEFAULT_UPI_ID = "kushwaha36@ptyes";
 const DEFAULT_PAYEE_NAME = "Himanshu Kushwaha";
@@ -128,6 +152,266 @@ const FALLBACK_CATALOG: CatalogItem[] = [
     seller_qr_url: DEFAULT_QR_PATH,
   },
 ];
+
+const KNOWN_CITIES: Array<{ canonical: string; patterns: RegExp }> = [
+  {
+    canonical: "Greater Noida",
+    patterns: /\b(greater\s*noida|ग्रेटर\s*नोएडा)\b/i,
+  },
+  { canonical: "Noida", patterns: /\b(noida|नोएडा)\b/i },
+  {
+    canonical: "Prayagraj",
+    patterns: /\b(prayagraj|allahabad|प्रयागराज|इलाहाबाद)\b/i,
+  },
+  { canonical: "Lucknow", patterns: /\b(lucknow|लखनऊ)\b/i },
+  { canonical: "Kanpur", patterns: /\b(kanpur|कानपुर)\b/i },
+  {
+    canonical: "Varanasi",
+    patterns: /\b(varanasi|banaras|वाराणसी|बनारस)\b/i,
+  },
+  { canonical: "Delhi", patterns: /\b(delhi|new\s*delhi|दिल्ली)\b/i },
+];
+
+const HINDI_MEDICAL_TERMS: Array<{ pattern: RegExp; english: string }> = [
+  {
+    pattern: /\b(पैंटोप्राजोल|पैंटाप्राजोल|पेंटोप्राजोल)\b/gi,
+    english: "Pantoprazole",
+  },
+  {
+    pattern: /\b(सेफोटैक्सिम|सेफोटैक्सिम\s*सोडियम)\b/gi,
+    english: "Cefotaxime Sodium",
+  },
+  { pattern: /\b(इंजेक्शन)\b/gi, english: "Injection" },
+  { pattern: /\b(टैबलेट|गोली)\b/gi, english: "Tablet" },
+  { pattern: /\b(कैप्सूल)\b/gi, english: "Capsule" },
+  { pattern: /\b(सिरप)\b/gi, english: "Syrup" },
+  { pattern: /\b(पल्स\s*ऑक्सीमीटर|ऑक्सीमीटर)\b/gi, english: "Pulse Oximeter" },
+  { pattern: /\b(पेशेंट\s*मॉनिटर|मॉनिटर)\b/gi, english: "Patient Monitor" },
+  { pattern: /\b(थर्मामीटर)\b/gi, english: "Thermometer" },
+  { pattern: /\b(सिरिंज)\b/gi, english: "Syringe" },
+  { pattern: /\b(ब्लड|रक्त)\b/gi, english: "Blood" },
+];
+
+const MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function formatIsoDate(year: number, month: number, day: number): string {
+  const safeMonth = Math.min(12, Math.max(1, month));
+  const safeDay = Math.min(28, Math.max(1, day));
+  return `${year}-${String(safeMonth).padStart(2, "0")}-${String(
+    safeDay
+  ).padStart(2, "0")}`;
+}
+
+function parseExpiryFromText(text: string): {
+  expiryDate: string;
+  daysToExpiry: number;
+  matchedSnippet: string;
+} {
+  const now = new Date();
+
+  const relDaysMatch = text.match(
+    /(?:expiry|exp|expire|एक्सपायरी)?\s*(\d{1,3})\s*(?:days?|din|दिन)\b/i
+  );
+  if (relDaysMatch) {
+    const days = Math.max(1, Number(relDaysMatch[1]));
+    const target = new Date(now.getTime() + days * 86400000);
+    return {
+      expiryDate: formatIsoDate(
+        target.getFullYear(),
+        target.getMonth() + 1,
+        target.getDate()
+      ),
+      daysToExpiry: days,
+      matchedSnippet: relDaysMatch[0],
+    };
+  }
+
+  const monthYearMatch = text.match(
+    /(?:expiry|exp|expire|एक्सपायरी)?\s*\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s*(?:of\s*)?(20\d{2})\b/i
+  );
+  if (monthYearMatch) {
+    const mKey = monthYearMatch[1].slice(0, 3).toLowerCase();
+    const month = MONTH_MAP[mKey] || 6;
+    const year = Number(monthYearMatch[2]);
+    const iso = formatIsoDate(year, month, 15);
+    const diffDays = Math.max(
+      1,
+      Math.round((new Date(iso).getTime() - now.getTime()) / 86400000)
+    );
+    return {
+      expiryDate: iso,
+      daysToExpiry: diffDays,
+      matchedSnippet: monthYearMatch[0],
+    };
+  }
+
+  const fullDateMatch = text.match(
+    /\b(20\d{2}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/](?:20\d{2}|\d{2}))\b/
+  );
+  if (fullDateMatch) {
+    const raw = fullDateMatch[1];
+    let iso = "2027-06-30";
+    if (/^20\d{2}[-/]/.test(raw)) {
+      const [y, m, d] = raw.split(/[-/]/).map(Number);
+      iso = formatIsoDate(y, m, d);
+    } else {
+      const [d, m, yRaw] = raw.split(/[-/]/).map(Number);
+      const y = yRaw < 100 ? 2000 + yRaw : yRaw;
+      iso = formatIsoDate(y, m, d);
+    }
+    const diffDays = Math.max(
+      1,
+      Math.round((new Date(iso).getTime() - now.getTime()) / 86400000)
+    );
+    return {
+      expiryDate: iso,
+      daysToExpiry: diffDays,
+      matchedSnippet: fullDateMatch[0],
+    };
+  }
+
+  return {
+    expiryDate: "2027-06-30",
+    daysToExpiry: 45,
+    matchedSnippet: "",
+  };
+}
+
+function normalizeToEnglishTitle(rawName: string): string {
+  let out = rawName;
+  for (const term of HINDI_MEDICAL_TERMS) {
+    out = out.replace(term.pattern, ` ${term.english} `);
+  }
+  out = out
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!out) {
+    return "Medical Stock Item";
+  }
+
+  return out
+    .split(" ")
+    .map((word) =>
+      word.length > 0 && /^[a-z]/.test(word)
+        ? word.charAt(0).toUpperCase() + word.slice(1)
+        : word
+    )
+    .join(" ");
+}
+
+function parseSellerVoiceTranscript(transcript: string): {
+  name: string;
+  batch: string;
+  expiry: string;
+  daysToExpiry: number;
+  qty: number;
+  rate: number;
+  itemType: "MEDICINE" | "INSTRUMENT";
+  city: string;
+} {
+  let working = transcript.trim();
+  const lower = working.toLowerCase();
+
+  const batchMatch = working.match(
+    /(?:batch(?:\s*(?:no|number|code|#))?|बैच(?:\s*(?:नंबर|कोड))?)\s*[:\-]?\s*([A-Za-z0-9-]{2,20})/i
+  );
+  const batch = batchMatch ? batchMatch[1].toUpperCase() : "BATCH-01";
+  if (batchMatch) {
+    working = working.replace(batchMatch[0], " ");
+  }
+
+  const parsedExpiry = parseExpiryFromText(working);
+  if (parsedExpiry.matchedSnippet) {
+    working = working.replace(parsedExpiry.matchedSnippet, " ");
+  }
+
+  let city = "Greater Noida";
+  for (const entry of KNOWN_CITIES) {
+    if (entry.patterns.test(working)) {
+      city = entry.canonical;
+      working = working.replace(entry.patterns, " ");
+      break;
+    }
+  }
+  const explicitCityMatch = working.match(
+    /(?:city|शहर)\s*[:\-]?\s*([A-Za-z\s]{2,24}?)(?=\s+(?:qty|quantity|rate|price|batch|expiry|exp|rs|₹)\b|$)/i
+  );
+  if (explicitCityMatch) {
+    if (city === "Greater Noida") {
+      city = normalizeToEnglishTitle(explicitCityMatch[1]);
+    }
+    working = working.replace(explicitCityMatch[0], " ");
+  }
+
+  const qtyMatch =
+    working.match(
+      /(?:qty|quantity|units?|pieces?|pcs|मात्रा)\s*[:\-]?\s*(\d+)/i
+    ) ||
+    working.match(/(\d+)\s*(?:units?|pieces?|pcs|vials?|strips?|qty|मात्रा)\b/i);
+  const rateMatch =
+    working.match(/(?:rate|price|rs\.?|₹|रुपये|रेट)\s*[:\-]?\s*(\d+)/i) ||
+    working.match(/(\d+)\s*(?:rs\.?|₹|per\s*unit|रुपये)\b/i);
+
+  const qty = qtyMatch ? Math.max(1, Number(qtyMatch[1])) : 50;
+  const rate = rateMatch ? Math.max(1, Number(rateMatch[1])) : 120;
+
+  if (qtyMatch) working = working.replace(qtyMatch[0], " ");
+  if (rateMatch) working = working.replace(rateMatch[0], " ");
+
+  const isInstrument =
+    /monitor|oximeter|syringe|thermometer|instrument|device|machine|उपकरण|मशीन|ऑक्सीमीटर|मॉनिटर/i.test(
+      lower
+    );
+
+  const stripped = working
+    .replace(
+      /\b(add|upload|list|publish|create|product|medicine|instrument|item|batch|no|number|code|expiry|exp|expire|city|in|at|from|rate|price|qty|quantity|units?|pieces?|pcs|rs|for|करो|डालो|जोड़ो|बेचना|अपलोड|बैच|एक्सपायरी|शहर|रेट|मात्रा|रुपये|लिस्ट)\b/gi,
+      " "
+    )
+    .replace(/[₹:]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const englishName = normalizeToEnglishTitle(stripped);
+
+  return {
+    name: englishName,
+    batch,
+    expiry: parsedExpiry.expiryDate,
+    daysToExpiry: parsedExpiry.daysToExpiry,
+    qty,
+    rate,
+    itemType: isInstrument ? "INSTRUMENT" : "MEDICINE",
+    city,
+  };
+}
 
 function buildUpiPaymentLink(params: {
   app: UpiAppChoice;
@@ -382,7 +666,6 @@ function ThreeMotionBentoStage({
 }
 
 function StockSwapLandbookApp() {
-  // Always open Login Page first when website starts
   const [currentUser, setCurrentUser] = useState<SessionUser | null>(null);
   const [activeAuthPage, setActiveAuthPage] = useState<
     "login" | "create" | null
@@ -392,15 +675,23 @@ function StockSwapLandbookApp() {
   const [activeTab, setActiveTab] = useState<CatalogTab>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [cityFilter, setCityFilter] = useState<string>("");
+  const [rescueOnly, setRescueOnly] = useState<boolean>(false);
+  const [suggestedItemIds, setSuggestedItemIds] = useState<string[]>([]);
   const [motionScale, setMotionScale] = useState<number>(1.2);
   const [motionMode, setMotionMode] = useState<MotionMode>("orbit");
   const [items, setItems] = useState<CatalogItem[]>(FALLBACK_CATALOG);
-  const [loadingItems, setLoadingItems] = useState<boolean>(false);
+  const [syncingDb, setSyncingDb] = useState<boolean>(false);
   const [bannerMsg, setBannerMsg] = useState<string>("");
 
   const [showBloodPage, setShowBloodPage] = useState<boolean>(false);
 
-  // Customer Cart -> Separate Delivery Address Page -> Separate Payment Page
+  const [voiceRole, setVoiceRole] = useState<UserMode>("buyer");
+  const [voiceLang, setVoiceLang] = useState<VoiceLang>("hi-IN");
+  const [isListening, setIsListening] = useState<boolean>(false);
+  const [voiceTranscript, setVoiceTranscript] = useState<string>("");
+  const [voiceFeedback, setVoiceFeedback] = useState<string>("");
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
   const [cart, setCart] = useState<CartEntry[]>([]);
   const [checkoutPage, setCheckoutPage] = useState<CheckoutStepPage>("none");
   const [addressError, setAddressError] = useState<string>("");
@@ -430,7 +721,6 @@ function StockSwapLandbookApp() {
   const [handoffOtp, setHandoffOtp] = useState<string>("4829");
   const [orderStatus, setOrderStatus] = useState<string>("");
 
-  // Seller Listing Form (No payment inputs here — clean catalog upload only)
   const [newName, setNewName] = useState<string>("");
   const [newType, setNewType] = useState<"MEDICINE" | "INSTRUMENT">("MEDICINE");
   const [newBatch, setNewBatch] = useState<string>("");
@@ -440,12 +730,12 @@ function StockSwapLandbookApp() {
   const [newRate, setNewRate] = useState<number>(120);
   const [newUses, setNewUses] = useState<string>("");
 
-  const fetchListings = async () => {
-    setLoadingItems(true);
+  const syncListingsFromDb = async (qVal = "", cityVal = "") => {
+    setSyncingDb(true);
     try {
       const res = await api.getListings({
-        q: searchQuery.trim(),
-        city: cityFilter.trim(),
+        q: qVal.trim(),
+        city: cityVal.trim(),
       });
       const payload = (res as { data?: unknown; items?: unknown }) ?? res;
       const rows = Array.isArray(payload)
@@ -461,26 +751,37 @@ function StockSwapLandbookApp() {
 
       if (rows && rows.length > 0) {
         setItems(rows);
-        setBannerMsg("");
       }
     } catch {
       // Keep local catalog fallback smoothly
     }
-    setLoadingItems(false);
+    setSyncingDb(false);
   };
 
   useEffect(() => {
-    void fetchListings();
-  }, []);
+    const timer = window.setTimeout(() => {
+      void syncListingsFromDb(searchQuery, cityFilter);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, cityFilter]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const c = cityFilter.trim().toLowerCase();
-    return items.filter((item) => {
+    const matched = items.filter((item) => {
       const typeUpper = (item.item_type || "MEDICINE").toUpperCase();
       if (activeTab === "medicine" && typeUpper !== "MEDICINE") return false;
       if (activeTab === "instrument" && typeUpper !== "INSTRUMENT") return false;
       if (activeTab === "blood" && typeUpper !== "BLOOD") return false;
+
+      if (
+        rescueOnly &&
+        !(
+          typeof item.days_to_expiry === "number" && item.days_to_expiry <= 60
+        )
+      ) {
+        return false;
+      }
 
       if (c && !(item.city || "").toLowerCase().includes(c)) return false;
 
@@ -492,7 +793,15 @@ function StockSwapLandbookApp() {
       }
       return true;
     });
-  }, [items, activeTab, searchQuery, cityFilter]);
+
+    if (suggestedItemIds.length === 0) return matched;
+    const suggestedSet = new Set(suggestedItemIds);
+    return [...matched].sort((a, b) => {
+      const aSugg = suggestedSet.has(String(a.id)) ? 0 : 1;
+      const bSugg = suggestedSet.has(String(b.id)) ? 0 : 1;
+      return aSugg - bSugg;
+    });
+  }, [items, activeTab, searchQuery, cityFilter, rescueOnly, suggestedItemIds]);
 
   const handleOrderQrFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -507,26 +816,42 @@ function StockSwapLandbookApp() {
     reader.readAsDataURL(file);
   };
 
-  const handleAddSellerListing = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newName.trim()) {
-      setBannerMsg("Medicine ya instrument ka naam daalo.");
-      return;
-    }
+  const publishListingRecord = async (params: {
+    name: string;
+    itemType: "MEDICINE" | "INSTRUMENT";
+    batch?: string;
+    expiry?: string;
+    daysToExpiry?: number;
+    city: string;
+    qty: number;
+    rate: number;
+    uses?: string;
+    forceEnglish?: boolean;
+  }) => {
+    const finalName = params.forceEnglish
+      ? normalizeToEnglishTitle(params.name)
+      : params.name.trim();
+    const finalCity = params.forceEnglish
+      ? normalizeToEnglishTitle(params.city)
+      : params.city.trim() || "Greater Noida";
+    const finalUses = params.forceEnglish
+      ? "Clinical B2B inventory (English catalog entry)"
+      : (params.uses || "").trim() || "Clinical B2B inventory";
 
     const draft: CatalogItem = {
       id: `LST-${Date.now().toString().slice(-4)}`,
-      item_type: newType,
-      name: newName.trim(),
-      code_or_batch: newBatch.trim() || "BATCH-01",
-      expiry_date: newExpiry.trim() || "2027-06-30",
-      days_to_expiry: 45,
-      city: newCity.trim() || "Greater Noida",
-      qty: Math.max(1, Number(newQty) || 1),
-      rate: Math.max(1, Number(newRate) || 1),
-      uses: newUses.trim() || "Clinical B2B inventory",
+      item_type: params.itemType,
+      name: finalName,
+      code_or_batch: (params.batch || "").trim() || "BATCH-01",
+      expiry_date: (params.expiry || "").trim() || "2027-06-30",
+      days_to_expiry:
+        typeof params.daysToExpiry === "number" ? params.daysToExpiry : 45,
+      city: finalCity,
+      qty: Math.max(1, Number(params.qty) || 1),
+      rate: Math.max(1, Number(params.rate) || 1),
+      uses: finalUses,
       cold_chain: /insulin|vaccine|vial|inject|blood/i.test(
-        `${newName} ${newUses}`
+        `${finalName} ${finalUses}`
       ),
       seller_name: currentUser?.name || DEFAULT_PAYEE_NAME,
     };
@@ -538,27 +863,218 @@ function StockSwapLandbookApp() {
     }
 
     setItems((prev) => [draft, ...prev]);
+    setBannerMsg(
+      `Listing published & synced: ${draft.name} · Batch ${draft.code_or_batch} · Exp ${draft.expiry_date} · ${draft.city} (${draft.qty} units @ ₹${draft.rate})`
+    );
+    void syncListingsFromDb(searchQuery, cityFilter);
+    return draft;
+  };
+
+  const handleAdjustAvailability = async (
+    item: CatalogItem,
+    deltaQty: number
+  ) => {
+    const currentQty = Number(item.qty ?? 0);
+    const nextQty = Math.max(0, currentQty + deltaQty);
+    const updatedItem: CatalogItem = { ...item, qty: nextQty };
+
+    setItems((prev) =>
+      prev.map((row) =>
+        String(row.id) === String(item.id) ? updatedItem : row
+      )
+    );
+
+    try {
+      await api.createListing(
+        updatedItem as unknown as Record<string, unknown>
+      );
+    } catch {
+      // Keep local state updated
+    }
+
+    setBannerMsg(
+      nextQty === 0
+        ? `Marked unavailable (0 qty): ${item.name}`
+        : `Updated availability for ${item.name}: ${nextQty} units`
+    );
+  };
+
+  const handleRemoveProduct = (item: CatalogItem) => {
+    setItems((prev) =>
+      prev.filter((row) => String(row.id) !== String(item.id))
+    );
+    setCart((prev) =>
+      prev.filter((entry) => String(entry.item.id) !== String(item.id))
+    );
+    setSuggestedItemIds((prev) => prev.filter((id) => id !== String(item.id)));
+    setBannerMsg(`Removed product from catalog: ${item.name}`);
+  };
+
+  const handleAddSellerListing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) {
+      setBannerMsg("Medicine ya instrument ka naam daalo.");
+      return;
+    }
+
+    await publishListingRecord({
+      name: newName,
+      itemType: newType,
+      batch: newBatch,
+      expiry: newExpiry,
+      city: newCity,
+      qty: newQty,
+      rate: newRate,
+      uses: newUses,
+    });
+
     setNewName("");
     setNewBatch("");
     setNewExpiry("");
     setNewUses("");
-    setBannerMsg(`Listing published: ${draft.name} (${draft.qty} units)`);
   };
 
-  const addToCart = (item: CatalogItem) => {
+  const addToCart = (item: CatalogItem, qtyToAdd = 1) => {
+    if (Number(item.qty ?? 0) <= 0) {
+      setBannerMsg(`${item.name} is currently Out of Stock.`);
+      return;
+    }
+    const safeQty = Math.max(1, qtyToAdd);
     setOrderStatus("");
     setCart((prev) => {
       const existing = prev.find((c) => String(c.item.id) === String(item.id));
       if (existing) {
         return prev.map((c) =>
           String(c.item.id) === String(item.id)
-            ? { ...c, qty: c.qty + 1 }
+            ? { ...c, qty: c.qty + safeQty }
             : c
         );
       }
-      return [...prev, { item, qty: 1 }];
+      return [...prev, { item, qty: safeQty }];
     });
-    setBannerMsg(`Added to cart: ${item.name}`);
+    setBannerMsg(`Added ${safeQty}x to cart: ${item.name}`);
+  };
+
+  const processVoiceCommand = async (spokenText: string) => {
+    const clean = spokenText.trim();
+    if (!clean) return;
+    setVoiceTranscript(clean);
+
+    if (voiceRole === "seller") {
+      const parsed = parseSellerVoiceTranscript(clean);
+      setRole("seller");
+      await publishListingRecord({
+        name: parsed.name,
+        itemType: parsed.itemType,
+        batch: parsed.batch,
+        expiry: parsed.expiry,
+        daysToExpiry: parsed.daysToExpiry,
+        city: parsed.city,
+        qty: parsed.qty,
+        rate: parsed.rate,
+        forceEnglish: true,
+      });
+      setVoiceFeedback(
+        `Seller Voice (English): Listed "${parsed.name}" · Batch ${parsed.batch} · Exp ${parsed.expiry} · ${parsed.city} (${parsed.qty} units @ ₹${parsed.rate}). Not added to cart.`
+      );
+      return;
+    }
+
+    setRole("buyer");
+    const englishQuery = normalizeToEnglishTitle(clean);
+    const tokens = `${clean} ${englishQuery}`
+      .toLowerCase()
+      .split(/[\s,]+/)
+      .filter((w) => w.length >= 2);
+
+    const matchedItems = items.filter((item) => {
+      const hay = `${item.name} ${item.uses || ""} ${item.details || ""} ${
+        item.code_or_batch || ""
+      }`.toLowerCase();
+      return tokens.some((word) => hay.includes(word));
+    });
+
+    if (matchedItems.length > 0) {
+      setSuggestedItemIds(matchedItems.map((m) => String(m.id)));
+      setSearchQuery(englishQuery);
+      const namesPreview = matchedItems
+        .slice(0, 3)
+        .map((m) => m.name)
+        .join(", ");
+      setVoiceFeedback(
+        voiceLang === "hi-IN"
+          ? `Customer Voice: Aapke liye suggest kiye gaye items front mein dikh rahe hain (${namesPreview}). Cart mein add karne ke liye card par "+ Add to Cart" dabayein.`
+          : `Customer Voice: Suggested items are highlighted up front (${namesPreview}). Click "+ Add to Cart" on a card to add manually.`
+      );
+    } else {
+      setSuggestedItemIds([]);
+      setSearchQuery(englishQuery);
+      setVoiceFeedback(
+        voiceLang === "hi-IN"
+          ? `Customer Voice: "${englishQuery}" ke liye search suggestions front mein update kiye gaye hain. Pasand aane par manually "+ Add to Cart" dabayein.`
+          : `Customer Voice: Showing search results up front for "${englishQuery}". Click "+ Add to Cart" manually on your choice.`
+      );
+    }
+  };
+
+  const toggleVoiceRecognition = () => {
+    if (isListening) {
+      recognitionRef.current?.stop();
+      setIsListening(false);
+      return;
+    }
+
+    const win = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+    };
+    const SpeechRecCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+
+    if (!SpeechRecCtor) {
+      setVoiceFeedback(
+        "Is browser mein SpeechRecognition available nahi hai. Chrome/Edge use karein ya neeche voice command box se test karein."
+      );
+      return;
+    }
+
+    const recognition = new SpeechRecCtor();
+    recognition.lang = voiceLang;
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onresult = (event: SpeechRecognitionEventLike) => {
+      const spoken = event.results?.[0]?.[0]?.transcript || "";
+      setIsListening(false);
+      void processVoiceCommand(spoken);
+    };
+
+    recognition.onerror = () => {
+      setIsListening(false);
+      setVoiceFeedback(
+        "Mic permission ya audio capture mein dikkat aayi. Neeche command type karke bhi test kar sakte hain."
+      );
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+    };
+
+    recognitionRef.current = recognition;
+    setIsListening(true);
+    setVoiceFeedback(
+      voiceLang === "hi-IN"
+        ? `Sun raha hoon (${
+            voiceRole === "seller"
+              ? "Seller -> English List"
+              : "Customer -> Suggest Only"
+          } · Hindi)...`
+        : `Listening (${
+            voiceRole === "seller"
+              ? "Seller -> English List"
+              : "Customer -> Suggest Only"
+          } · English)...`
+    );
+    recognition.start();
   };
 
   const updateCartQty = (itemId: string | number, nextQty: number) => {
@@ -663,6 +1179,7 @@ function StockSwapLandbookApp() {
       setCurrentUser(userData);
       if (userData.role === "seller" || userData.role === "buyer") {
         setRole(userData.role);
+        setVoiceRole(userData.role);
       }
       if (typeof userData.name === "string" && userData.name.trim()) {
         setDeliveryAddress((prev) => ({
@@ -677,6 +1194,7 @@ function StockSwapLandbookApp() {
       );
     }
     setActiveAuthPage(null);
+    void syncListingsFromDb(searchQuery, cityFilter);
   };
 
   const handleLogout = () => {
@@ -721,7 +1239,10 @@ function StockSwapLandbookApp() {
             <div className="flex rounded-full border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
               <button
                 type="button"
-                onClick={() => setRole("buyer")}
+                onClick={() => {
+                  setRole("buyer");
+                  setVoiceRole("buyer");
+                }}
                 className={`rounded-full px-3 py-1 font-medium transition ${
                   role === "buyer"
                     ? "bg-zinc-950 text-white"
@@ -732,7 +1253,10 @@ function StockSwapLandbookApp() {
               </button>
               <button
                 type="button"
-                onClick={() => setRole("seller")}
+                onClick={() => {
+                  setRole("seller");
+                  setVoiceRole("seller");
+                }}
                 className={`rounded-full px-3 py-1 font-medium transition ${
                   role === "seller"
                     ? "bg-zinc-950 text-white"
@@ -784,16 +1308,17 @@ function StockSwapLandbookApp() {
           <div className="lb-card flex flex-col justify-between p-6 lg:col-span-8">
             <div>
               <span className="inline-block rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 font-mono text-[11px] text-zinc-600">
-                B2B MEDICAL EXCHANGE · 30–40KM BLOOD · CART → ADDRESS → PAYMENT
+                B2B MEDICAL EXCHANGE · HINDI/ENGLISH VOICE · AUTO-SYNC DB · CART →
+                ADDRESS → PAYMENT
               </span>
               <h1 className="mt-4 text-2xl font-semibold tracking-[-0.03em] text-zinc-950 sm:text-4xl sm:leading-[1.12]">
-                Medical deadstock exchange, emergency blood network &amp; AI
+                Medical deadstock exchange, emergency blood network &amp; voice
                 copilot.
               </h1>
               <p className="mt-2.5 max-w-2xl text-sm leading-relaxed text-zinc-600">
-                Search medicines by name, formula, or salt, add items to cart,
-                fill delivery address on the dedicated address page, and proceed
-                to the payment page at the end.
+                Seller voice automatically lists products in English without
+                adding to cart; customer voice highlights matching items up
+                front so you can add them manually to cart.
               </p>
             </div>
 
@@ -816,16 +1341,18 @@ function StockSwapLandbookApp() {
               </div>
               <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3">
                 <div className="font-mono text-[10px] text-zinc-400">
-                  BLOOD RADIUS
+                  DB SYNC
                 </div>
-                <div className="mt-0.5 text-base font-semibold">30–40 km</div>
+                <div className="mt-0.5 font-mono text-xs font-semibold text-emerald-700">
+                  {syncingDb ? "AUTO-SYNCING..." : "AUTO ON"}
+                </div>
               </div>
               <div className="rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-3">
                 <div className="font-mono text-[10px] text-zinc-400">
-                  AI COPILOT
+                  VOICE ROLE
                 </div>
                 <div className="mt-0.5 text-base font-semibold uppercase">
-                  {role}
+                  {voiceRole === "buyer" ? "CUSTOMER" : "SELLER"}
                 </div>
               </div>
             </div>
@@ -879,21 +1406,126 @@ function StockSwapLandbookApp() {
           </div>
         </section>
 
+        <section className="lb-card mt-6 p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 pb-4">
+            <div>
+              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-800">
+                BILINGUAL VOICE ASSISTANT · HINDI &amp; ENGLISH
+              </span>
+              <h2 className="mt-2 text-lg font-semibold tracking-tight">
+                {voiceRole === "seller"
+                  ? "Seller Voice: Speak Product Details to List in English (No Cart Add)"
+                  : "Customer Voice: Speak to Suggest Matching Products Up Front"}
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex rounded-full border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setVoiceRole("buyer")}
+                  className={`rounded-full px-3 py-1 font-medium transition ${
+                    voiceRole === "buyer"
+                      ? "bg-zinc-950 text-white"
+                      : "text-zinc-600 hover:text-zinc-950"
+                  }`}
+                >
+                  Customer Voice
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVoiceRole("seller")}
+                  className={`rounded-full px-3 py-1 font-medium transition ${
+                    voiceRole === "seller"
+                      ? "bg-zinc-950 text-white"
+                      : "text-zinc-600 hover:text-zinc-950"
+                  }`}
+                >
+                  Seller Voice
+                </button>
+              </div>
+
+              <div className="flex rounded-full border border-zinc-200 bg-zinc-50 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setVoiceLang("hi-IN")}
+                  className={`rounded-full px-3 py-1 font-medium transition ${
+                    voiceLang === "hi-IN"
+                      ? "bg-emerald-600 text-white"
+                      : "text-zinc-600 hover:text-zinc-950"
+                  }`}
+                >
+                  Hindi (हिन्दी)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVoiceLang("en-IN")}
+                  className={`rounded-full px-3 py-1 font-medium transition ${
+                    voiceLang === "en-IN"
+                      ? "bg-emerald-600 text-white"
+                      : "text-zinc-600 hover:text-zinc-950"
+                  }`}
+                >
+                  English
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={toggleVoiceRecognition}
+                className={`rounded-xl px-4 py-2 text-xs font-semibold text-white transition ${
+                  isListening
+                    ? "bg-rose-600 hover:bg-rose-700"
+                    : "bg-zinc-950 hover:bg-zinc-800"
+                }`}
+              >
+                {isListening ? "Stop Mic ●" : "Start Voice Mic 🎤"}
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+            <input
+              type="text"
+              value={voiceTranscript}
+              onChange={(e) => setVoiceTranscript(e.target.value)}
+              placeholder={
+                voiceRole === "seller"
+                  ? "Seller: Bol kar ya type karke English mein list karein (e.g., पैंटोप्राजोल बैच PNT-2609B एक्सपायरी Jan 2027 शहर Prayagraj मात्रा 80 रेट 40)"
+                  : "Customer: Bol kar ya type karke front suggestions dekhein (e.g., Pantoprazole IV ya Pulse Oximeter)"
+              }
+              className="flex-1 rounded-xl border border-zinc-200 px-3.5 py-2 text-sm outline-none focus:border-zinc-950"
+            />
+            <button
+              type="button"
+              onClick={() => void processVoiceCommand(voiceTranscript)}
+              className="rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-2 text-xs font-semibold text-zinc-900 hover:bg-zinc-100"
+            >
+              Run Voice Command
+            </button>
+          </div>
+
+          {voiceFeedback && (
+            <p className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-900">
+              {voiceFeedback}
+            </p>
+          )}
+        </section>
+
         {bannerMsg && (
           <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
             {bannerMsg}
           </div>
         )}
 
-        {/* Seller Mode: Add Listing WITHOUT Default Payment Fields */}
         {role === "seller" && (
           <section className="lb-card mt-6 p-6">
             <h2 className="text-lg font-semibold tracking-tight">
               Seller Listing — Add Medicine / Hospital Instrument
             </h2>
             <p className="mt-1 text-xs text-zinc-500">
-              Product details add karke publish karein. Delivery address aur
-              payment checkout last mein buyer cart se hoga.
+              Product details add karke publish karein. Neeche cards se
+              availability add/remove bhi kar sakte hain.
             </p>
             <form
               onSubmit={handleAddSellerListing}
@@ -973,15 +1605,17 @@ function StockSwapLandbookApp() {
           </section>
         )}
 
-        {/* Catalog Section: Customer Adds Needed Items to Cart */}
         <section className="mt-8">
           <div className="lb-card flex flex-wrap items-center justify-between gap-3 p-4">
             <div className="flex flex-1 flex-wrap gap-2">
               <input
                 type="text"
-                placeholder="Search by medicine name, formula/salt, or batch..."
+                placeholder="Search by medicine name, salt/formula, or batch..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setSuggestedItemIds([]);
+                }}
                 className="min-w-[220px] flex-1 rounded-xl border border-zinc-200 px-3.5 py-2 text-sm outline-none focus:border-zinc-950"
               />
               <input
@@ -993,11 +1627,29 @@ function StockSwapLandbookApp() {
               />
               <button
                 type="button"
-                onClick={() => void fetchListings()}
-                className="rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-2 text-xs font-medium text-zinc-900 hover:bg-zinc-100"
+                onClick={() => setRescueOnly((prev) => !prev)}
+                className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                  rescueOnly
+                    ? "bg-amber-500 text-white"
+                    : "border border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                }`}
               >
-                {loadingItems ? "Syncing..." : "Sync DB"}
+                {rescueOnly
+                  ? "Expiry Rescue Only ✓"
+                  : "Near-Expiry Rescue (≤60d)"}
               </button>
+              {suggestedItemIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSuggestedItemIds([]);
+                    setSearchQuery("");
+                  }}
+                  className="rounded-xl border border-zinc-200 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+                >
+                  Clear Suggestions
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap gap-1 rounded-full border border-zinc-200 bg-zinc-50 p-1">
@@ -1025,16 +1677,34 @@ function StockSwapLandbookApp() {
             </div>
           </div>
 
+          {searchQuery.trim() && (
+            <div className="mt-3 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 text-xs text-zinc-600">
+              Showing{" "}
+              <span className="font-semibold text-zinc-950">
+                {filteredItems.length}
+              </span>{" "}
+              matching medicine / formula / batch / instrument options for{" "}
+              <span className="font-mono font-semibold text-emerald-700">
+                "{searchQuery.trim()}"
+              </span>
+              .
+            </div>
+          )}
+
           <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
             {filteredItems.map((item) => {
               const inCart = cart.find(
                 (c) => String(c.item.id) === String(item.id)
               );
+              const isSuggested = suggestedItemIds.includes(String(item.id));
+              const availableQty = Number(item.qty ?? 0);
 
               return (
                 <div
                   key={String(item.id)}
-                  className="lb-card flex flex-col justify-between p-5"
+                  className={`lb-card flex flex-col justify-between p-5 ${
+                    isSuggested ? "ring-2 ring-emerald-500" : ""
+                  }`}
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">
@@ -1047,6 +1717,16 @@ function StockSwapLandbookApp() {
                     </div>
 
                     <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {isSuggested && (
+                        <span className="rounded-full border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800">
+                          VOICE SUGGESTED
+                        </span>
+                      )}
+                      {availableQty <= 0 && (
+                        <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-700">
+                          OUT OF STOCK (0)
+                        </span>
+                      )}
                       {typeof item.days_to_expiry === "number" &&
                         item.days_to_expiry <= 60 && (
                           <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-800">
@@ -1077,9 +1757,51 @@ function StockSwapLandbookApp() {
                           ? ` (${item.days_to_expiry}d left)`
                           : ""}
                       </div>
-                      <div>Available Qty: {item.qty ?? "—"}</div>
+                      <div>Available Qty: {availableQty}</div>
                     </div>
                   </div>
+
+                  {role === "seller" && (
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5 rounded-xl border border-zinc-200/80 bg-zinc-50/80 p-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleAdjustAvailability(item, 10)}
+                        className="rounded-lg border border-zinc-200 bg-white px-2 py-1 font-mono text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100"
+                      >
+                        +10
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleAdjustAvailability(item, 1)}
+                        className="rounded-lg border border-zinc-200 bg-white px-2 py-1 font-mono text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100"
+                      >
+                        +1
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleAdjustAvailability(item, -1)}
+                        className="rounded-lg border border-zinc-200 bg-white px-2 py-1 font-mono text-[11px] font-semibold text-zinc-800 hover:bg-zinc-100"
+                      >
+                        -1
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleAdjustAvailability(item, -availableQty)
+                        }
+                        className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-900 hover:bg-amber-100"
+                      >
+                        0 Stock
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveProduct(item)}
+                        className="ml-auto rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
 
                   <div className="mt-4 flex items-center justify-between border-t border-zinc-100 pt-3.5">
                     <div>
@@ -1091,7 +1813,11 @@ function StockSwapLandbookApp() {
                       </div>
                     </div>
 
-                    {inCart ? (
+                    {availableQty <= 0 ? (
+                      <span className="rounded-xl border border-zinc-200 bg-zinc-100 px-3 py-2 text-xs font-medium text-zinc-500">
+                        Unavailable
+                      </span>
+                    ) : inCart ? (
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -1131,7 +1857,6 @@ function StockSwapLandbookApp() {
           </div>
         </section>
 
-        {/* Step 1: Cart Summary + "Proceed to Payment →" Opens Delivery Address Page */}
         <section id="customer-cart-section" className="lb-card mt-8 p-6">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 pb-4">
             <div>
@@ -1221,7 +1946,6 @@ function StockSwapLandbookApp() {
         </section>
       </main>
 
-      {/* Step 2: Dedicated Delivery Address Page */}
       {checkoutPage === "address" && cart.length > 0 && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-zinc-950/50 p-4 backdrop-blur-xs">
           <div
@@ -1400,7 +2124,6 @@ function StockSwapLandbookApp() {
         </div>
       )}
 
-      {/* Step 3: Dedicated Payment Page */}
       {checkoutPage === "payment" && cart.length > 0 && (() => {
         const totalAmount = cartSummary.totalAmount;
         const payNowAmount =
