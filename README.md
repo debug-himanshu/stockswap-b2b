@@ -1,21 +1,54 @@
-# MediCare B2B & Blood Cold-Chain Dispatch (`deadstock-engine`)
+# StockSwap B2B (`deadstock-engine`)
 
-Full-stack healthcare procurement and emergency blood dispatch platform built with **React, TypeScript, Vite, Tailwind CSS** on the frontend and **FastAPI + SQLite/PostgreSQL** on the backend.
+**StockSwap B2B** is a full-stack B2B medical & hospital deadstock exchange, 30–40 km emergency Blood SOS network, and AI-assisted healthcare procurement platform built with **FastAPI**, **SQLite**, **React (TypeScript + Vite)**, and **Google Gemini Function Calling**.
 
-## Completed Features
-1. **Healthcare Authentication (`LoginPage.tsx`, `App.tsx`):** Sign In & Create Account tabs with role selection (**Hospital / Buyer** and **Pharma / Blood Bank**), password validation, local account persistence, and demo access.
-2. **Custom Seller Profile, Location & Distance:** Sellers set custom name, location/hub, and distance (`km`) with buyer distance badges, radius slider, and nearest-first sorting.
-3. **Medicine Name & Formula Search:** Search by **Medicine Name**, **Formula / Salt Composition**, or combined mode with quick formula chips, pickup/drop routing, 40% advance / 100% full payment checkout, and dynamic UPI QR.
-4. **Emergency Blood Buy, Sell & Donation + Pickup Map (`BloodQuickPage.tsx`):** Within-40-km blood availability, Buy/Sell/Donate modes, custom seller payment details + custom QR image upload/URL update, and embedded OpenStreetMap + Google Maps directions.
-5. **Medical Theme & Full-Page 3D Visuals (`Medical3DBackground.tsx`, `index.css`):** Clinical white/teal theme with a 3D rotating medical node/cross canvas and 3D hover cards.
+---
 
-## Remaining Work (Next Phase Roadmap)
-1. **Full Backend Persistence for Blood Stock & Custom QRs:** Persist blood listings, orders, and uploaded custom QR assets in FastAPI SQLite/PostgreSQL endpoints (`/api/blood/...`).
-2. **Real Address Geocoding & Autocomplete:** Integrate OpenStreetMap Nominatim / Google Places API for exact pickup/drop coordinates and live driving distance.
-3. **Production JWT Auth & Password Hashing:** Replace client-side demo/local accounts with FastAPI JWT authentication and `bcrypt` password hashing.
-4. **Automated Payment Gateway Webhooks:** Auto-verify UPI/Razorpay payments via webhooks without manual UTR entry.
-5. **Docker & Cloud Deployment:** Containerize FastAPI + React build and deploy with production environment variables.
+## Key Features
 
-## Running Locally
-- **Backend:** `.venv/bin/uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000`
-- **Frontend:** `npm --prefix frontend install && npm --prefix frontend run dev`
+### 1. Dual-Mode Gemini AI Copilot (Buyer & Seller)
+An embedded, context-aware AI assistant (`StockSwap AI`) powered by the `google-genai` SDK with live SQLite tool calling against `stockswap.db`:
+- **Buyer / Customer Mode:**
+  - **Medicine & Salt Formula Search:** Queries `seller_catalog` by medicine name, clinical use, salt/details, batch code (`code_or_batch`), or city.
+  - **Blood SOS & Component Finder:** Checks `blood_requests` by blood group, component type, urgency, and delivery options within a 30–40 km radius.
+  - **Order & 40% Advance Calculator:** Fetches order/payment records (`orders`) and computes `ADVANCE_40_DELIVERY_60` splits (40% advance via UPI/QR, 60% on delivery).
+- **Seller Mode:**
+  - **Near-Expiry Deadstock Advisor:** Scans `seller_catalog` for items expiring within a configurable window (default 60 days) and suggests tiered clearance discounts (25%–35%).
+  - **Auto-Listing Draft & KYC Verification:** Validates Drug License numbers and 15-character Indian GSTINs against the `users` table, flags cold-chain requirements, and generates ready-to-publish catalog drafts.
+
+### 2. Core B2B Exchange & Blood SOS Workflows
+- **Separate Buyer & Seller Accounts:** Role-based onboarding with Drug License and GSTIN tracking.
+- **Medical & Instrument Catalog:** Batch-level tracking, expiry countdowns (`days_to_expiry`), cold-chain indicators, and hospital equipment listings.
+- **30–40 km Blood Availability & SOS:** Component-level requests (`Whole Blood`, `Packed RBC`, `Platelets / SDP`) with scheduled delivery and pickup/drop points.
+- **Flexible B2B Payments & OTP Handoff:** Supports `FULL_100` and `ADVANCE_40_DELIVERY_60` plans via custom UPI IDs and QR codes, paired with pickup/drop OTP verification.
+
+---
+
+## Tech Stack
+
+- **Backend:** Python 3.9+, FastAPI, Uvicorn, SQLite (`stockswap.db`), Pydantic, `google-genai`
+- **Frontend:** React, TypeScript, Vite, Tailwind CSS, Three.js / 3D UI components
+- **AI Engine:** Gemini (`gemini-2.5-flash`) with multi-turn Python function calling
+
+---
+
+## Project Structure
+
+```text
+deadstock-engine/
+├── backend/
+│   ├── app/
+│   │   ├── main.py            # FastAPI entrypoint, CORS, routers & /api/agent/chat
+│   │   ├── agent.py           # Gemini AI Copilot & SQLite tool definitions
+│   │   ├── workflow_v2.py     # Catalog, Blood SOS, Payments & OTP workflows
+│   │   ├── db.py              # SQLite database initialization & helpers
+│   │   └── matcher.py         # Peer & inventory matching logic
+│   ├── stockswap.db           # SQLite database
+│   └── requirements.txt
+└── frontend/
+    └── src/
+        ├── App.tsx            # Main application shell & Buyer/Seller flows
+        ├── stockswapAgent.tsx # Floating Dual-Mode AI Copilot chat widget
+        ├── api.ts             # Typed API client (inventory, blood, payments, agent)
+        ├── BloodQuickPage.tsx # 30-40 km Blood SOS & donation workflow
+        └── LoginModal.tsx     # Role-based authentication & KYC modal
