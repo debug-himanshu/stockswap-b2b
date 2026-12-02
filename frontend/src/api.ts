@@ -8,6 +8,19 @@ export const API_BASE =
 export type StockSwapRole = "buyer" | "seller";
 export type AgentChatRole = StockSwapRole;
 
+export interface SessionUser {
+  name?: string;
+  email?: string;
+  phone?: string;
+  role?: StockSwapRole;
+  city?: string;
+  drug_license?: string;
+  gstin?: string;
+  upi_id?: string;
+  isDemo?: boolean;
+  [key: string]: unknown;
+}
+
 export interface AgentChatHistoryItem {
   role: "user" | "assistant" | StockSwapRole;
   content?: string;

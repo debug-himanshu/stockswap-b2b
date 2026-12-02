@@ -31,3 +31,5 @@ node_modules/
 .venv/
 backend/.venv/
 frontend/dist/
+.env
+*.db
