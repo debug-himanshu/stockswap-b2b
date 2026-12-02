@@ -37,7 +37,7 @@ An embedded, context-aware AI assistant (`StockSwap AI`) powered by the `google-
 
 ## Project Structure
 
-```text
+~~~~text
 deadstock-engine/
 ├── backend/
 │   ├── app/
@@ -55,3 +55,72 @@ deadstock-engine/
         ├── api.ts             # Typed API client (inventory, blood, payments, agent)
         ├── BloodQuickPage.tsx # 30-40 km Blood SOS & donation workflow
         └── LoginModal.tsx     # Role-based authentication & KYC modal
+~~~~
+
+---
+
+## Local Setup & Running
+
+### 1. Backend Setup
+
+~~~~bash
+cd backend
+python -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+pip install google-genai python-dotenv
+~~~~
+
+Create `backend/app/.env` (or `backend/.env`) and add your Gemini API key:
+
+~~~~env
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-2.5-flash
+~~~~
+
+Start the FastAPI server:
+
+~~~~bash
+uvicorn app.main:app --reload --port 8000
+~~~~
+
+### 2. Frontend Setup
+
+~~~~bash
+cd frontend
+npm install
+npm run dev
+~~~~
+
+Open `http://localhost:5173` in your browser and click the **StockSwap AI** button in the bottom-right corner to switch between **Buyer / Customer** and **Seller** modes.
+
+---
+
+## AI Copilot API Reference
+
+### `POST /api/agent/chat` (also aliased at `POST /api/v1/agent/chat`)
+
+**Request Body:**
+
+~~~~json
+{
+  "message": "Agle 60 din mein expire hone wala stock aur discount suggest karo",
+  "role": "seller",
+  "history": []
+}
+~~~~
+
+**Response Body:**
+
+~~~~json
+{
+  "reply": "...",
+  "role": "seller",
+  "tools_used": [
+    {
+      "tool": "get_seller_deadstock_alerts",
+      "args": { "max_days_to_expiry": 60 },
+      "result": { "alert_count": 2, "items": [] }
+    }
+  ]
+}

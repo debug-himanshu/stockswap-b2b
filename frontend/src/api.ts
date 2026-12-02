@@ -1,189 +1,172 @@
+export const API_BASE =
+  (import.meta as unknown as { env?: { VITE_API_BASE?: string } }).env
+    ?.VITE_API_BASE ||
+  (import.meta as unknown as { env?: { VITE_API_URL?: string } }).env
+    ?.VITE_API_URL ||
+  "http://127.0.0.1:8000";
+
 export type StockSwapRole = "buyer" | "seller";
-
-export type TargetType = "CATALOG" | "BLOOD" | "MEDICAL";
-
-export type PaymentPlan = "FULL_100" | "ADVANCE_40_DELIVERY_60";
+export type AgentChatRole = StockSwapRole;
 
 export interface AgentChatHistoryItem {
-  role: "user" | "assistant" | "model";
+  role: "user" | "assistant" | StockSwapRole;
+  content?: string;
+  text?: string;
+}
+
+export interface AgentChatMessage {
+  role: "user" | "assistant";
   content: string;
 }
 
-export interface AgentToolCallTrace {
+export interface AgentChatPayload {
+  message: string;
+  role?: StockSwapRole;
+  history?: AgentChatHistoryItem[] | AgentChatMessage[];
+}
+
+export interface AgentToolCallItem {
   tool: string;
-  args: Record<string, unknown>;
-  result: unknown;
 }
 
 export interface AgentChatResponse {
   reply: string;
-  role: StockSwapRole;
-  tools_used: AgentToolCallTrace[];
-}
-
-export interface InventoryItem {
-  id: string;
-  name: string;
-  formula?: string;
-  category?: string;
-  batch_no?: string;
-  expiry_date?: string;
-  cold_chain?: boolean;
-  unit_price_inr?: number;
-  quantity?: number;
-  distance_km?: number;
-  seller_name?: string;
-  pickup_point?: string;
-  drop_point?: string;
-}
-
-export interface BloodUnitItem {
-  id: string;
-  blood_group: string;
-  component?: string;
-  units_available: number;
-  distance_km: number;
-  pickup_point?: string;
-  drop_point?: string;
-  sos_ready?: boolean;
-}
-
-export interface AdvanceCalculation {
-  subtotal_inr: number;
-  advance_pct: number;
-  advance_payable_inr: number;
-  balance_due_inr: number;
-}
-
-const envObj =
-  (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
-
-export const API_BASE_URL: string =
-  envObj.VITE_API_BASE_URL ||
-  envObj.VITE_BACKEND_URL ||
-  "http://127.0.0.1:8000";
-
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
-  const response = await fetch(`${API_BASE_URL}${normalizedPath}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
-  });
-
-  if (!response.ok) {
-    let errorMessage = `Request failed (${response.status})`;
-    try {
-      const errBody = await response.json();
-      if (typeof errBody?.detail === "string") {
-        errorMessage = errBody.detail;
-      } else if (errBody) {
-        errorMessage = JSON.stringify(errBody);
-      }
-    } catch {
-      const fallbackText = await response.text();
-      if (fallbackText) {
-        errorMessage = fallbackText;
-      }
-    }
-    throw new Error(errorMessage);
-  }
-
-  return (await response.json()) as T;
-}
-
-// ---------------------------------------------------------------------------
-// AI Copilot / Agent Endpoint (/api/agent/chat)
-// ---------------------------------------------------------------------------
-
-export async function sendAgentChat(params: {
+  text: string;
   message: string;
-  role: StockSwapRole;
-  history?: AgentChatHistoryItem[];
-}): Promise<AgentChatResponse> {
-  return requestJson<AgentChatResponse>("/api/agent/chat", {
+  response: string;
+  tools_used: AgentToolCallItem[];
+  toolsUsed: AgentToolCallItem[];
+  data?: unknown;
+}
+
+async function requestJson<T = unknown>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const normalizedBase = API_BASE.replace(/\/+$/, "");
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const url = `${normalizedBase}${normalizedPath}`;
+
+  const headers = new Headers(options.headers || {});
+  if (!headers.has("Content-Type") && !(options.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const res = await fetch(url, {
+    ...options,
+    headers,
+  });
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+  }
+
+  const contentType = res.headers.get("content-type") || "";
+  if (contentType.includes("application/json")) {
+    return (await res.json()) as T;
+  }
+  return (await res.text()) as unknown as T;
+}
+
+export async function apiFetch<T = unknown>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  return requestJson<T>(path, options);
+}
+
+export async function getListings(params?: Record<string, string>) {
+  const qs = new URLSearchParams();
+  if (params) {
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== "") {
+        qs.set(k, String(v));
+      }
+    });
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson(`/api/listings${suffix}`);
+}
+
+export async function listCatalog(params?: Record<string, string>) {
+  return getListings(params);
+}
+
+export async function createListing(body: Record<string, unknown>) {
+  return requestJson(`/api/listings`, {
     method: "POST",
-    body: JSON.stringify({
-      message: params.message,
-      role: params.role,
-      history: params.history ?? [],
-    }),
+    body: JSON.stringify(body),
   });
 }
 
-// ---------------------------------------------------------------------------
-// StockSwap B2B Inventory, Blood SOS (30-40 km) & Payment Helpers
-// ---------------------------------------------------------------------------
-
-export async function fetchInventory(params?: {
-  q?: string;
-  radius_km?: number;
-  cold_chain_only?: boolean;
-}): Promise<InventoryItem[]> {
-  const search = new URLSearchParams();
-  if (params?.q) search.set("q", params.q);
-  if (typeof params?.radius_km === "number") {
-    search.set("radius_km", String(params.radius_km));
-  }
-  if (typeof params?.cold_chain_only === "boolean") {
-    search.set("cold_chain_only", String(params.cold_chain_only));
-  }
-  const qs = search.toString();
-  const data = await requestJson<InventoryItem[] | { items?: InventoryItem[] }>(
-    `/api/inventory${qs ? `?${qs}` : ""}`
-  );
-  return Array.isArray(data) ? data : data.items ?? [];
+export async function createOrder(body: Record<string, unknown>) {
+  return requestJson(`/api/orders`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
-export async function fetchBloodUnits(params?: {
-  blood_group?: string;
-  max_distance_km?: number;
-}): Promise<BloodUnitItem[]> {
-  const search = new URLSearchParams();
-  if (params?.blood_group) search.set("blood_group", params.blood_group);
-  if (typeof params?.max_distance_km === "number") {
-    search.set("max_distance_km", String(params.max_distance_km));
+export async function getBloodAvailability(params?: Record<string, string>) {
+  const qs = new URLSearchParams();
+  if (params) {
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== "") {
+        qs.set(k, String(v));
+      }
+    });
   }
-  const qs = search.toString();
-  const data = await requestJson<BloodUnitItem[] | { items?: BloodUnitItem[] }>(
-    `/api/blood${qs ? `?${qs}` : ""}`
-  );
-  return Array.isArray(data) ? data : data.items ?? [];
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson(`/api/blood${suffix}`);
 }
 
-export function calculateAdvanceSplit(
-  unitPriceInr: number,
-  quantity: number,
-  paymentPlan: PaymentPlan = "ADVANCE_40_DELIVERY_60"
-): AdvanceCalculation {
-  const safePrice = Number.isFinite(unitPriceInr) && unitPriceInr > 0 ? unitPriceInr : 0;
-  const safeQty = Number.isFinite(quantity) && quantity > 0 ? quantity : 0;
-  const subtotal = Number((safePrice * safeQty).toFixed(2));
-  const advancePct = paymentPlan === "ADVANCE_40_DELIVERY_60" ? 40 : 100;
-  const advancePayable = Number(((subtotal * advancePct) / 100).toFixed(2));
-  const balanceDue = Number((subtotal - advancePayable).toFixed(2));
-
-  return {
-    subtotal_inr: subtotal,
-    advance_pct: advancePct,
-    advance_payable_inr: advancePayable,
-    balance_due_inr: balanceDue,
-  };
-}
-
-export async function createPaymentOrder(payload: {
-  target_type: TargetType;
-  amount: number;
-  payment_plan: PaymentPlan;
-  payment_method?: "UPI" | "QR";
-  receiver_upi_id?: string;
-  pickup_point?: string;
-  drop_point?: string;
-}): Promise<Record<string, unknown>> {
-  return requestJson<Record<string, unknown>>("/api/payments", {
+export async function sendAgentChat(
+  payload: AgentChatPayload
+): Promise<AgentChatResponse> {
+  const raw = await requestJson<Record<string, unknown>>(`/api/agent/chat`, {
     method: "POST",
     body: JSON.stringify(payload),
   });
+
+  const rawCandidate =
+    raw?.reply ?? raw?.text ?? raw?.message ?? raw?.response ?? "";
+  const safeText: string =
+    typeof rawCandidate === "string" ? rawCandidate : String(rawCandidate || "");
+
+  const rawTools = Array.isArray(raw?.tools_used)
+    ? raw.tools_used
+    : Array.isArray(raw?.toolsUsed)
+    ? raw.toolsUsed
+    : [];
+
+  const normalizedTools: AgentToolCallItem[] = rawTools
+    .map((item) => {
+      if (typeof item === "string") return { tool: item };
+      if (item && typeof item === "object" && "tool" in item) {
+        return { tool: String((item as { tool?: unknown }).tool ?? "") };
+      }
+      return { tool: "" };
+    })
+    .filter((item) => item.tool.length > 0);
+
+  return {
+    data: raw?.data,
+    reply: safeText,
+    text: safeText,
+    message: safeText,
+    response: safeText,
+    tools_used: normalizedTools,
+    toolsUsed: normalizedTools,
+  };
 }
+
+export default {
+  API_BASE,
+  apiFetch,
+  getListings,
+  listCatalog,
+  createListing,
+  createOrder,
+  getBloodAvailability,
+  sendAgentChat,
+};
