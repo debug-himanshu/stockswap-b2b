@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { BloodQuickPage } from "./BloodQuickPage";
 import LoginPage from "./LoginPage";
 import { Medical3DBackground } from "./Medical3DBackground";
-
+import StockSwapAgent from "./stockswapAgent";
 const API_BASE =
   (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ||
   "http://127.0.0.1:8000";
@@ -1225,7 +1225,7 @@ export default function App() {
                 ))}
               </div>
             </div>
-          )}
+          )}<StockSwapAgent />
         </div>
       )}
     </div>
