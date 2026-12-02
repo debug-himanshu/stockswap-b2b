@@ -7,7 +7,9 @@
 ## Key Features
 
 ### 1. Dual-Mode Gemini AI Copilot (Buyer & Seller)
+
 An embedded, context-aware AI assistant (`StockSwap AI`) powered by the `google-genai` SDK with live SQLite tool calling against `stockswap.db`:
+
 - **Buyer / Customer Mode:**
   - **Medicine & Salt Formula Search:** Queries `seller_catalog` by medicine name, clinical use, salt/details, batch code (`code_or_batch`), or city.
   - **Blood SOS & Component Finder:** Checks `blood_requests` by blood group, component type, urgency, and delivery options within a 30–40 km radius.
@@ -17,6 +19,7 @@ An embedded, context-aware AI assistant (`StockSwap AI`) powered by the `google-
   - **Auto-Listing Draft & KYC Verification:** Validates Drug License numbers and 15-character Indian GSTINs against the `users` table, flags cold-chain requirements, and generates ready-to-publish catalog drafts.
 
 ### 2. Core B2B Exchange & Blood SOS Workflows
+
 - **Separate Buyer & Seller Accounts:** Role-based onboarding with Drug License and GSTIN tracking.
 - **Medical & Instrument Catalog:** Batch-level tracking, expiry countdowns (`days_to_expiry`), cold-chain indicators, and hospital equipment listings.
 - **30–40 km Blood Availability & SOS:** Component-level requests (`Whole Blood`, `Packed RBC`, `Platelets / SDP`) with scheduled delivery and pickup/drop points.
